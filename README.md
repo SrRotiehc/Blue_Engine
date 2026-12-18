@@ -171,6 +171,8 @@ As in the camera and the models, with values it uses them, without it returns.
 ---
 
 ## Compile
+
+### Older versions: build a separate `.so` for each Python version
 To install and use the engine, you must compile it by hand following the tutorial bellow or simply download the .so with the corresponding version of your python and put it on the same folder of the project. For any problems trying to launch the engine, please check bellow.
 
 Dependencies (only for linux by now)
@@ -202,7 +204,7 @@ g++ -O2 -std=c++17 -shared -fPIC -fvisibility=hidden \
 
 ### V0.15 (Erl King): one shared `.so` for Python 3.12–3.15
 
-The current V0.15 version can also build one `abi3` extension that works on CPython 3.12, 3.13, 3.14 and 3.15. Python 3.11 continues to use its own version-specific file.
+The current V0.15 version can also build one `abi3` extension that works on standard GIL-enabled CPython 3.12, 3.13, 3.14 and 3.15. Python 3.11 continues to use its own version-specific file. This does not target free-threaded Python builds.
 
 Install the build dependencies (CMake 3.26 or newer is required):
 
