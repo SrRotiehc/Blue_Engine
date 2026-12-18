@@ -81,10 +81,33 @@ Every shape has UV coordinates. For example, `be.loadModel("cube", texture="bric
 
 | Name | Default size in pixels |
 | --- | --- |
-| `circle`, `ring`, `square`, `triangle`, `diamond` | 64 × 64 |
-| `rectangle` or `rect`, `ellipse` | 128 × 64 |
+| `circle`, `ring`, `square`, `diamond` | 64 × 64 |
+| `rectangle` or `rect`, `capsule` | 128 × 64 |
+| `line` | 128 × 2, or a segment between two points |
+| `polygon` | Bounding box of three required points |
 
-`pos=(x, y)` places the top-left corner of the bounding box. `size=(width, height)` controls the final dimensions. Keep both dimensions equal for a round circle. `imageSize()` returns the default size. The GPU calculates the shape at its displayed size, including when rotated. The mask remains visible with `transparent=False`. Use `opacity` to fade the whole shape. Draw the HUD after the 3D models.
+Coordinates are in screen pixels from the top left, with Y increasing downward. Create the shapes once after `be.start()`. Draw them after the 3D models and before `be.flip()`.
+
+```python
+marker = be.loadHud("polygon", points=[(40, 100), (150, 50), (110, 140)], color=(46, 207, 172))
+stroke = be.loadHud("line", points=[(180, 125), (310, 60)], thickness=6, color=(255, 197, 95))
+bar = be.loadHud("capsule", pos=(350, 75), size=(180, 40), color=(98, 162, 255))
+
+# Inside the game loop
+marker.render()
+stroke.render()
+bar.render()
+```
+
+- `polygon` fills exactly three distinct, non-collinear vertices. Either winding order works. Supply the vertices as a list or tuple of `(x, y)` pairs.
+- `line` connects two distinct endpoints with flat ends. Without points, it starts horizontally. Its size is (length, thickness). Use `stroke.thickness(4)` to change the width in pixels without moving the endpoints.
+- `capsule` fits semicircular ends to the shorter dimension. A tall size gives a vertical capsule and equal dimensions give a circle.
+
+Read the current screen coordinates with `marker.points()` or `stroke.points()`. Replace them with `marker.points([(30, 20), (80, 35), (50, 90)])` or update and draw in one call with `stroke.render(points=[(10, 20), (90, 50)], thickness=3)`. New points set the position, dimensions and direction, and reset the extra rotation. Line thickness is preserved.
+
+When combined with points, `size` overrides the dimensions, `thickness` sets the final line width, and `pos` places the top-left corner of the unrotated quad. Rotation is counterclockwise about its center, relative to the direction defined by the points. `imageSize()` returns the original pixel dimensions. Use `opacity` to fade any shape. Its outline is preserved with `transparent=False`.
+
+The `triangle` and `ellipse` HUD presets have been removed. Use `polygon` with explicit points for a triangular HUD. `loadModel("triangle")` still creates a 3D model.
 
 ### Color and file paths
 

@@ -1,5 +1,7 @@
 #include "Primitives.h"
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -146,12 +148,86 @@ HudPreset hudPrimitive(const std::string& name) {
     auto s = key(name);
     if (s == "square") return {HudShape::Rectangle};
     if (s == "rectangle" || s == "rect") return {HudShape::Rectangle,128,64};
-    if (s == "circle") return {HudShape::Ellipse};
-    if (s == "ellipse") return {HudShape::Ellipse,128,64};
+    if (s == "circle") return {HudShape::Circle};
     if (s == "ring") return {HudShape::Ring};
-    if (s == "triangle") return {HudShape::Triangle};
+    if (s == "polygon") return {HudShape::Polygon,0,0};
+    if (s == "line") return {HudShape::Line,128,2};
+    if (s == "capsule") return {HudShape::Capsule,128,64};
     if (s == "diamond") return {HudShape::Diamond};
     return {HudShape::Image,0,0};
+}
+
+double HudGeometry::angle() const {
+    return direction + rot * pi / 180.0;
+}
+
+void HudGeometry::setPoints(const HudPoints& p) {
+    if (shape == HudShape::Polygon) {
+        if (p.size() != 3) throw std::invalid_argument("A HUD polygon needs exactly three (x, y) points");
+    } else if (shape == HudShape::Line) {
+        if (p.size() != 2) throw std::invalid_argument("A HUD line needs exactly two (x, y) points");
+    } else {
+        throw std::invalid_argument("Only a HUD polygon or line accepts points");
+    }
+    for (auto point : p)
+        for (double x : point)
+            if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<float>::max())
+                throw std::invalid_argument("HUD points must have finite pixel coordinates");
+
+    double dx = p[1][0] - p[0][0], dy = p[1][1] - p[0][1];
+    if (shape == HudShape::Line) {
+        // Use a thin oriented quad even for a long diagonal segment.
+        double length = std::hypot(dx,dy);
+        if (!(length > 0 && length <= std::numeric_limits<int>::max()))
+            throw std::invalid_argument("A HUD line needs two distinct points within drawing range");
+        direction = std::atan2(-dy,dx);
+        size[0] = length;
+        pos = {p[0][0] + 0.5*(dx-length), p[0][1] + 0.5*(dy-size[1])};
+    } else {
+        double cross = dx*(p[2][1]-p[0][1]) - dy*(p[2][0]-p[0][0]);
+        if (cross == 0)
+            throw std::invalid_argument("The three polygon points must be distinct and not collinear");
+        Pixel origin{}, extent{};
+        for (int axis=0; axis<2; ++axis) {
+            auto bounds = std::minmax({p[0][axis],p[1][axis],p[2][axis]});
+            origin[axis] = bounds.first;
+            extent[axis] = bounds.second-bounds.first;
+            if (extent[axis] > std::numeric_limits<int>::max())
+                throw std::invalid_argument("Polygon exceeds the drawing range");
+        }
+        pos = origin;
+        size = extent;
+        for (int i=0; i<3; ++i)
+            for (int axis=0; axis<2; ++axis)
+                corners[i][axis] = (p[i][axis]-pos[axis])/size[axis];
+    }
+    rot = 0;
+}
+
+HudPoints HudGeometry::points() const {
+    if (shape != HudShape::Polygon && shape != HudShape::Line)
+        throw std::invalid_argument("Only a HUD polygon or line has points");
+    double c = std::cos(angle()), s = std::sin(angle());
+    auto pixel = [&](double u, double v) -> Pixel {
+        double x = (u-0.5)*size[0], y = (v-0.5)*size[1];
+        return {pos[0]+0.5*size[0]+c*x+s*y, pos[1]+0.5*size[1]+c*y-s*x};
+    };
+    if (shape == HudShape::Line) return {pixel(0,0.5), pixel(1,0.5)};
+    HudPoints result;
+    for (auto p : corners) result.push_back(pixel(p[0],p[1]));
+    return result;
+}
+
+double HudGeometry::thickness() const {
+    if (shape != HudShape::Line) throw std::invalid_argument("Only a HUD line has thickness");
+    return size[1];
+}
+
+void HudGeometry::setThickness(double value) {
+    if (!(value > 0 && value <= std::numeric_limits<int>::max()))
+        throw std::invalid_argument("Line thickness must be a positive finite number of pixels");
+    pos[1] += (thickness()-value)*0.5; // keep the centerline and endpoints fixed
+    size[1] = value;
 }
 
 MeshData makePrimitive(Primitive kind) {

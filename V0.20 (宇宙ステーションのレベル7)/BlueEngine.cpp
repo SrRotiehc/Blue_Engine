@@ -11,6 +11,7 @@
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
 namespace py = nanobind;
 
 #include <SDL2/SDL.h>
@@ -369,15 +370,18 @@ const char* HUD_VERTEX_SHADER_SRC=R"GLSL(#version 330 core
 layout(location=1) in vec2 aCorner; //corner of the image: (0,0) = top-left, (1,1) = bottom-right
 uniform vec2 uPos;    //top-left corner of the image in window pixels (y goes down, like the mouse)
 uniform vec2 uSize;   //size in pixels
+uniform int uShape;
 uniform vec2 uRot;    //cosine and sine of the rotation (counterclockwise) around the center of the image
 uniform vec2 uScreen; //size of the window in pixels
 out vec2 vUV;
 void main(){
-    vec2 local=(aCorner-0.5)*uSize;                                                  //from the center of the image
+    // Include a one-pixel fringe for antialiasing polygon and stroke boundaries.
+    float pad=(uShape==3 || uShape>=6) ? 1.0 : 0.0;
+    vec2 local=(aCorner-0.5)*(uSize+2.0*pad);
     vec2 turned=vec2(local.x*uRot.x+local.y*uRot.y, local.y*uRot.x-local.x*uRot.y); //counterclockwise on a screen where y goes down
     vec2 pixel=uPos+0.5*uSize+turned;                                                //position in the window
     gl_Position=vec4(pixel.x/uScreen.x*2.0-1.0, 1.0-pixel.y/uScreen.y*2.0, 0.0, 1.0);
-    vUV=aCorner; //the first row of the image is the top: no flip needed
+    vUV=aCorner+(2.0*aCorner-1.0)*pad/uSize;
 }
 )GLSL";
 
@@ -388,21 +392,43 @@ uniform float uOpacity; //0..1, multiplies the alpha
 uniform int uUseAlpha;
 uniform int uShape; // blue::HudShape, 0 selects an image
 uniform vec3 uTint;
+uniform vec2 uSize;
+uniform vec2 uCorners[3]; // normalized within the polygon bounds
 out vec4 FragColor;
 
-// Coverage depends on the final pixel footprint, even after scaling or rotation.
-// A solid rectangle fills the quad. Other masks clip the quad in local space.
+float cross2(vec2 a, vec2 b) {
+    return a.x*b.y-a.y*b.x;
+}
+float edgeDistance(vec2 a, vec2 b, vec2 p) {
+    return cross2(b-a,p-a)/max(length(b-a),0.00001);
+}
+
+// Work in local pixels to preserve line width and circular caps after rotation.
 float coverage(){
     if (uShape==1) return 1.0;
-    vec2 p=abs(vUV*2.0-1.0);
     float d;
-    if (uShape==3) d=p.x-vUV.y;                  // triangle pointing up
-    else if (uShape==4) d=p.x+p.y-1.0;          // diamond
-    else {
-        float r=length(p);
-        d=(uShape==5) ? max(r-1.0,0.68-r) : r-1.0; // ring or ellipse
+    float minimumWidth=1.0;
+    if (uShape==3) {
+        vec2 a=uCorners[0]*uSize, b=uCorners[1]*uSize, c=uCorners[2]*uSize;
+        vec2 p=vUV*uSize;
+        float side=-sign(cross2(b-a,c-a));
+        if (side==0.0) return 0.0;
+        d=max(side*edgeDistance(a,b,p),max(side*edgeDistance(b,c,p),side*edgeDistance(c,a,p)));
+    } else if (uShape==6 || uShape==7) {
+        // A line has flat ends. The capsule radius is half the short side.
+        float radius=uShape==7 ? 0.5*min(uSize.x,uSize.y) : 0.0;
+        vec2 q=abs((vUV-0.5)*uSize)-0.5*uSize+radius;
+        d=length(max(q,vec2(0)))+min(max(q.x,q.y),0.0)-radius;
+    } else {
+        vec2 p=abs(vUV*2.0-1.0);
+        minimumWidth=0.00001;
+        if (uShape==4) d=p.x+p.y-1.0;
+        else {
+            float r=length(p);
+            d=uShape==5 ? max(r-1.0,0.68-r) : r-1.0;
+        }
     }
-    return clamp(0.5-d/max(fwidth(d),0.00001),0.0,1.0);
+    return clamp(0.5-d/max(fwidth(d),minimumWidth),0.0,1.0);
 }
 void main(){
     if (uShape==0) {
@@ -417,6 +443,7 @@ void main(){
 struct HudPipeline{
     GLuint program=0;
     GLint uPos=-1, uSize=-1, uRot=-1, uScreen=-1, uTex=-1, uOpacity=-1, uUseAlpha=-1, uShape=-1, uTint=-1;
+    GLint uCorners[3]={-1,-1,-1};
 
     void build(){
         program=Pipeline::makeProgram(HUD_VERTEX_SHADER_SRC,HUD_FRAGMENT_SHADER_SRC);
@@ -429,6 +456,10 @@ struct HudPipeline{
         uUseAlpha=gl.GetUniformLocation(program,"uUseAlpha");
         uShape=gl.GetUniformLocation(program,"uShape");
         uTint=gl.GetUniformLocation(program,"uTint");
+        for (int i=0; i<3; ++i) {
+            const std::string name = "uCorners[" + std::to_string(i) + "]";
+            uCorners[i] = gl.GetUniformLocation(program, name.c_str());
+        }
         gl.UseProgram(program);
         gl.Uniform1i(uTex,0); //the image is always on texture unit 0
     }
@@ -603,14 +634,10 @@ void drawModel(Model_set& m){
 //---------------- HUD: 2D images over the screen ----------------
 //A HUD is not a 3D model: it has no vertices of its own, ignores the camera and the depth buffer, and goes through its own
 //pipeline (g_hudPipeline). Coordinates are window pixels with (0,0) at the top-left and y going down, the same as mousePosXY()
-struct Hud_set{
+struct Hud_set : blue::HudGeometry {
     GLuint texture=0;             // image only, shapes use the shared quad directly
-    blue::HudShape shape=blue::HudShape::Image;
     Color color{255,255,255};
     int imgW=0, imgH=0;           //size of the image in pixels
-    double pos[2]={0.0,0.0};      //top-left corner of the image (before the rotation)
-    double size[2]={0.0,0.0};     //size in pixels (it starts as the size of the image)
-    double rot=0.0;               //degrees, counterclockwise, around the center of the image
     float opacity=1.0f;           //0 = invisible, 1 = as the image is
     bool transparent=true;        //the alpha channel of the image counts (false = the image is drawn opaque)
 };
@@ -624,7 +651,7 @@ void drawHud(Hud_set& h){
     double w=h.size[0], hgt=h.size[1];
     if (w<=0.0 || hgt<=0.0 || h.opacity<=0.0f) return; //nothing to see
 
-    double angle=h.rot*pi_val/180.0;
+    double angle=h.angle();
     g_hudPipeline.use();
     gl.Uniform2f(g_hudPipeline.uPos,(float)h.pos[0],(float)h.pos[1]);
     gl.Uniform2f(g_hudPipeline.uSize,(float)w,(float)hgt);
@@ -633,6 +660,10 @@ void drawHud(Hud_set& h){
     gl.Uniform1f(g_hudPipeline.uOpacity,h.opacity);
     gl.Uniform1i(g_hudPipeline.uUseAlpha,h.transparent?1:0);
     gl.Uniform1i(g_hudPipeline.uShape, static_cast<int>(h.shape));
+    if (h.shape == blue::HudShape::Polygon) {
+        for (int i=0; i<3; ++i)
+            gl.Uniform2f(g_hudPipeline.uCorners[i], float(h.corners[i][0]), float(h.corners[i][1]));
+    }
     gl.Uniform3f(g_hudPipeline.uTint, float(h.color[0]/255), float(h.color[1]/255), float(h.color[2]/255));
 
     //A HUD is always on top of the 3D scene, filled (even with setWireframe) and blended with what is behind it
@@ -1130,16 +1161,43 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
     return md;
 }
 
-//Loads an image to be drawn over the screen (HUD). Position and size are in window pixels, (0,0) = top-left corner of the window
-//size = None: the size of the image. rotation: degrees, counterclockwise, around the center
-//transparent=true: the alpha channel of the image counts (PNG with transparent areas); false: the image is drawn opaque
-std::shared_ptr<Hud> engineLoadHud(const std::string& image,std::array<double,2> pos,const std::optional<std::array<double,2>>& size,
-                                   double rotation,double opacity,bool transparent, Color color){
+// Update point geometry before explicit transform overrides. All callers work
+// on a temporary or a new HUD, so an invalid update leaves the live object intact.
+void updateHudBounds(Hud_set& d, const std::optional<blue::Pixel>& pos,
+                     const std::optional<blue::Pixel>& size, const std::optional<double>& rotation,
+                     const std::optional<blue::HudPoints>& points, const std::optional<double>& thickness,
+                     bool initial = false) {
+    if (points) d.setPoints(*points);
+    else if (initial && d.shape == blue::HudShape::Polygon)
+        throw py::value_error("loadHud('polygon') requires points=[(x1,y1), (x2,y2), (x3,y3)]");
+    if (initial && points) {
+        d.imgW = static_cast<int>(std::ceil(d.size[0]));
+        d.imgH = static_cast<int>(std::ceil(d.size[1]));
+    }
+    if (size) {
+        for (auto n : *size)
+            if (!(n >= 0 && std::isfinite(n))) throw py::value_error("HUD dimensions must be finite and nonnegative");
+        d.size = *size;
+    }
+    if (thickness) {
+        d.setThickness(*thickness);
+        if (initial) d.imgH = static_cast<int>(std::ceil(*thickness));
+    }
+    if (initial && !points) d.pos = {0,0};
+    if (pos) d.pos = *pos;
+    if (rotation) d.rot = checkAngle(*rotation,"rotation");
+}
+
+// A shape uses the same pixel space, transforms and draw order as a HUD image.
+std::shared_ptr<Hud> engineLoadHud(const std::string& image, const std::optional<blue::Pixel>& pos,
+                                   const std::optional<blue::Pixel>& size, double rotation,
+                                   double opacity, bool transparent, Color color,
+                                   const std::optional<blue::HudPoints>& points,
+                                   const std::optional<double>& thickness) {
     requireGL();
     if (image.empty()) throw std::runtime_error("loadHud needs an image path or a shape name");
-    const double rot=checkAngle(rotation,"rotation"); //0 to 360, checked before the image is loaded
-    auto hud=std::make_shared<Hud>();
-    Hud_set& d=hud->data;
+    auto hud = std::make_shared<Hud>();
+    Hud_set& d = hud->data;
     d.color = checkColor(color);
     const auto preset = blue::hudPrimitive(image);
     d.shape = preset.shape;
@@ -1149,17 +1207,10 @@ std::shared_ptr<Hud> engineLoadHud(const std::string& image,std::array<double,2>
         d.imgW = preset.width;
         d.imgH = preset.height;
     }
-
-    d.pos[0]=pos[0]; d.pos[1]=pos[1];
-    if (size){
-        if (!(size->at(0)>=0.0) || !(size->at(1)>=0.0)) throw py::value_error("The size of a HUD cannot be negative");
-        d.size[0]=size->at(0); d.size[1]=size->at(1);
-    }else{
-        d.size[0]=d.imgW; d.size[1]=d.imgH;
-    }
-    d.rot=rot;
-    d.opacity=(float)std::min(1.0,std::max(0.0,opacity));
-    d.transparent=transparent;
+    d.size = {double(d.imgW), double(d.imgH)};
+    updateHudBounds(d, pos, size, rotation, points, thickness, true);
+    d.opacity = float(std::min(1.0,std::max(0.0,opacity)));
+    d.transparent = transparent;
 
     forgetReleasedHuds();
     g_huds.push_back(hud);
@@ -1336,36 +1387,42 @@ NB_MODULE(BlueEngine,m){
         .def("rotate",[](Hud& h,double degrees){ h.data.rot=wrapAngle(h.data.rot+wrapAngle(checkTurn(degrees,"rotate"))); },py::arg("degrees")) //how much to turn: any number, the rotation read stays from 0 to 360
         .def("color",[](const Hud& h){ return colorTuple(h.data.color); })
         .def("color",[](Hud& h,const Color& rgb){ h.data.color=checkColor(rgb); },py::arg("color"))
-        .def("imageSize",[](const Hud& h){ return std::make_tuple(h.data.imgW,h.data.imgH); }) //size of the image file in pixels
-        //render() can also receive the parameters, and they stay changed for the next frames (None = keeps the current one):
-        //hud.render(pos=(10,20), size=(64,64), rotation=45, opacity=0.5, transparent=True)
-        //They are all checked before anything changes, so a wrong value leaves the HUD as it was and nothing is drawn.
-        //As the HUD is drawn right away, the same HUD can be drawn in several places in one frame: icon.render((10,10)); icon.render((80,10))
-        .def("render",[](Hud& h,const std::optional<std::array<double,2>>& pos,const std::optional<std::array<double,2>>& size,
-                         const std::optional<double>& rotation,const std::optional<double>& opacity,const std::optional<bool>& transparent,
-                         const std::optional<Color>& color){
-                 if (color) checkColor(*color);
-                 if (size && (!(size->at(0)>=0.0) || !(size->at(1)>=0.0))) throw py::value_error("The size of a HUD cannot be negative");
-                 std::optional<double> rot;
-                 if (rotation) rot=checkAngle(*rotation,"rotation");
-                 if (pos){ h.data.pos[0]=pos->at(0); h.data.pos[1]=pos->at(1); }
-                 if (size){ h.data.size[0]=size->at(0); h.data.size[1]=size->at(1); }
-                 if (rot) h.data.rot=*rot;
-                 if (opacity) h.data.opacity=(float)std::min(1.0,std::max(0.0,*opacity));
-                 if (transparent) h.data.transparent=*transparent;
-                 if (color) h.data.color=*color;
+        .def("points",[](const Hud& h) {
+                 const auto p = h.data.points();
+                 auto pair = [](blue::Pixel point){ return py::make_tuple(point[0], point[1]); };
+                 if (p.size() == 2) return py::make_tuple(pair(p[0]), pair(p[1]));
+                 return py::make_tuple(pair(p[0]), pair(p[1]), pair(p[2]));
+             }, "Get the current screen coordinates of the line endpoints or polygon vertices.")
+        .def("points",[](Hud& h,const blue::HudPoints& points){ h.data.setPoints(points); },py::arg("points"))
+        .def("thickness",[](const Hud& h){ return h.data.thickness(); })
+        .def("thickness",[](Hud& h,double value){ h.data.setThickness(value); },py::arg("value"))
+        .def("imageSize",[](const Hud& h){ return std::make_tuple(h.data.imgW,h.data.imgH); })
+        // Apply the new attributes together before drawing. None keeps the existing value.
+        .def("render",[](Hud& h,const std::optional<blue::Pixel>& pos,const std::optional<blue::Pixel>& size,
+                         const std::optional<double>& rotation,const std::optional<double>& opacity,
+                         const std::optional<bool>& transparent,const std::optional<Color>& color,
+                         const std::optional<blue::HudPoints>& points,const std::optional<double>& thickness){
+                 auto next = h.data;
+                 updateHudBounds(next, pos, size, rotation, points, thickness);
+                 if (color) next.color = checkColor(*color);
+                 if (opacity) next.opacity = float(std::min(1.0,std::max(0.0,*opacity)));
+                 if (transparent) next.transparent = *transparent;
+                 h.data = next;
                  h.render(); },
              py::arg("pos")=py::none(),py::arg("size")=py::none(),py::arg("rotation")=py::none(),
-             py::arg("opacity")=py::none(),py::arg("transparent")=py::none(),py::arg("color")=py::none())
+             py::arg("opacity")=py::none(),py::arg("transparent")=py::none(),py::arg("color")=py::none(),
+             py::arg("points")=py::none(),py::arg("thickness")=py::none())
         .def("unload",&Hud::unload);
 
     m.def("loadHud",&engineLoadHud,
           py::arg("image"),
-          py::arg("pos")=std::make_tuple(0.0,0.0),
+          py::arg("pos")=py::none(),
           py::arg("size")=py::none(),
           py::arg("rotation")=0.0,
           py::arg("opacity")=1.0,
           py::arg("transparent")=true,
           py::arg("color")=std::make_tuple(255,255,255),
-          "Load an image or a HUD shape such as circle, square or triangle. Position and size are in pixels.");
+          py::arg("points")=py::none(),
+          py::arg("thickness")=py::none(),
+          "Load an image or HUD shape in pixels. A polygon requires three points. A line accepts two.");
 }

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <limits>
+#include <stdexcept>
 
 using namespace blue;
 
@@ -57,12 +59,61 @@ void check(const std::string& name, unsigned triangles, bool flat = false) {
     std::cout << name << " " << triangles << " triangles OK\n";
 }
 
+void checkHudGeometry() {
+    auto close = [](const HudPoints& a, const HudPoints& b) {
+        assert(a.size() == b.size());
+        for (std::size_t i=0; i<a.size(); ++i)
+            for (unsigned j=0; j<2; ++j) assert(std::abs(a[i][j]-b[i][j]) < 1e-9);
+    };
+    auto rejects = [](auto fn) {
+        try { fn(); } catch (const std::invalid_argument&) { return; }
+        assert(false);
+    };
+    HudGeometry polygon;
+    polygon.shape = HudShape::Polygon;
+    const HudPoints original{{50,20},{10,30},{40,60}};
+    polygon.setPoints(original);
+    close(polygon.points(), original);
+    assert((polygon.size == Pixel{40,40} && polygon.pos == Pixel{10,20}));
+    polygon.rot = 90;
+    close(polygon.points(), {{10,20},{20,60},{50,30}});
+    polygon.setPoints(original);
+    rejects([&]{ polygon.setPoints({{1,2},{2,3},{3,4}}); });
+    rejects([&]{ polygon.setPoints({{0,0},{1,1},{1,1}}); });
+    rejects([&]{ polygon.setPoints({{0,0},{2,2}}); });
+    rejects([&]{ polygon.setThickness(4); });
+    close(polygon.points(), original);
+
+    HudGeometry line;
+    line.shape = HudShape::Line;
+    line.size = {128,2};
+    for (auto end : HudPoints{{-3,5},{4,9},{4,-10},{30,5},{34.25,45.5}}) {
+        HudPoints endpoints{{4,5},end};
+        line.setPoints(endpoints);
+        close(line.points(), endpoints);
+        line.setThickness(7.25);
+        close(line.points(), endpoints);
+        assert(line.thickness() == 7.25);
+    }
+    rejects([&]{ line.setPoints({{1,2},{1,2}}); });
+    rejects([&]{ line.setPoints({{1,2},{1,std::numeric_limits<double>::infinity()}}); });
+    rejects([&]{ line.setThickness(0); });
+    assert(line.thickness() == 7.25);
+    std::cout << "HUD_GEOMETRY_OK\n";
+}
+
 int main() {
+    checkHudGeometry();
     assert(modelPrimitive("CuBe") == Primitive::Cube);
     assert(modelPrimitive("cube.obj") == Primitive::File);
     assert(modelPrimitive("./cube") == Primitive::File);
     assert(hudPrimitive("circle.png").shape == HudShape::Image);
-    assert(hudPrimitive("circle").shape == HudShape::Ellipse);
+    assert(hudPrimitive("circle").shape == HudShape::Circle);
+    assert(hudPrimitive("ellipse").shape == HudShape::Image);
+    assert(hudPrimitive("triangle").shape == HudShape::Image);
+    assert(hudPrimitive("POLYGON").shape == HudShape::Polygon);
+    assert(hudPrimitive("line").shape == HudShape::Line);
+    assert(hudPrimitive("capsule").shape == HudShape::Capsule);
     assert(hudPrimitive("rectangle").width == 128);
     check("cube",12);
     check("sphere",48*46);

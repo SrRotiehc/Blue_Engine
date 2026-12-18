@@ -1,5 +1,6 @@
 """Check built-in shapes and legacy file paths in a real OpenGL context."""
 import ctypes
+import math
 from pathlib import Path
 import struct
 import sys
@@ -89,17 +90,15 @@ def models(root):
 
 
 def huds(root):
-    for name in ("square", "rectangle", "rect", "circle", "ellipse", "triangle", "diamond", "ring"):
+    for name in ("square", "rectangle", "rect", "circle", "capsule", "diamond", "ring"):
         hud = be.loadHud(name, color=red, transparent=False)
         assert isinstance(hud, be.Hud)
-        w = 128 if name in ("rectangle", "rect", "ellipse") else 64
+        w = 128 if name in ("rectangle", "rect", "capsule") else 64
         assert hud.imageSize() == hud.size() == (w, 64)
         hud.render(pos=(20, 20), size=(80, 80))
         assert pixel(60, 60) == (black if name == "ring" else red), name
         assert pixel(22, 22) == (red if name in ("square", "rectangle", "rect") else black), name
         assert pixel(60, 27) == red, name
-        if name == "triangle":
-            assert pixel(35, 35) == black and pixel(35, 92) == red
         if name == "circle":
             assert pixel(32, 32) == red and pixel(30, 30) == black
             # At least one pixel along the curve gets partial coverage.
@@ -134,12 +133,106 @@ def huds(root):
     return hud
 
 
+def check_points(hud, expected):
+    actual = hud.points()
+    assert len(actual) == len(expected)
+    assert all(math.dist(p, q) < 1e-6 for p, q in zip(actual, expected)), (actual, expected)
+
+
+def custom_huds(root):
+    for name in ("ellipse", "triangle"):
+        rejects(RuntimeError, be.loadHud, name)
+        path = root / (name + ".tga")
+        path.write_bytes((root / "circle.tga").read_bytes())
+        be.loadHud(str(path)).render(size=(40, 40))
+        assert pixel(2, 3) == red and pixel(2, 36) == blue
+        be.flip()
+
+    rejects(ValueError, be.loadHud, "polygon")
+    for bad in ([], [(1, 2), (4, 3)], [(1, 2)]*4,
+                [(1, 2), (3, 4), (5, 6)], [(1, 0), (2, 4), (1, 0)],
+                [(1, 2), (5, float("inf")), (7, 90)]):
+        rejects(ValueError, be.loadHud, "polygon", points=bad)
+    points = [(20, 20), (150, 40), (60, 130)]
+    for order in (points, tuple(reversed(points))):
+        poly = be.loadHud("polygon", points=order, color=red)
+        assert poly.pos() == (20, 20) and poly.size() == (130, 110)
+        check_points(poly, order)
+        poly.render()
+        assert pixel(65, 55) == red and pixel(32, 30) == red
+        assert pixel(25, 100) == black and pixel(130, 105) == black
+        be.flip()
+    poly.move(5, 3)
+    check_points(poly, [(x+5, y+3) for x, y in order])
+    poly.points(((0, 0), (80, 0), (0, 80)))
+    poly.render(pos=(70, 30), size=(60, 80), rotation=90, color=blue)
+    check_points(poly, [(60, 100), (60, 40), (140, 100)])
+    assert pixel(70, 90) == blue and pixel(130, 50) == black
+    be.flip()
+    poly.render(points=points, color=green)
+    check_points(poly, points)
+    assert pixel(65, 55) == green and poly.rotation() == 0
+    rejects(ValueError, poly.render, points=points[::-1], thickness=5, color=blue)
+    check_points(poly, points)
+    assert poly.color() == green
+    be.flip()
+
+    line = be.loadHud("line")
+    assert line.size() == (128, 2) and line.thickness() == 2
+    rejects(ValueError, be.loadHud, "line", points=points)
+    rejects(ValueError, be.loadHud, "line", points=((3, 4), (3, 4)))
+    for width in (0, -1, float("nan"), float("inf")):
+        rejects(ValueError, line.thickness, width)
+    ends = ((20, 30), (200, 30))
+    line = be.loadHud("line", points=ends, thickness=6, color=red)
+    line.render()
+    check_points(line, ends)
+    assert [y for y in range(20, 40) if pixel(45, y) == red] == list(range(27, 33))
+    assert pixel(19, 30) == black and pixel(200, 30) == black
+    be.flip()
+    line.thickness(10)
+    check_points(line, ends)
+    line.points(((40, 140), (40, 20)))
+    line.render()
+    assert pixel(44, 80) == red and pixel(45, 80) == black
+    be.flip()
+    line.render(points=((30, 40), (130, 140)), thickness=4, color=blue)
+    assert pixel(50, 60) == blue and pixel(100, 110) == blue
+    assert pixel(50, 66) == black and pixel(20, 30) == black
+    line.move(10, -5)
+    check_points(line, ((40, 35), (140, 135)))
+    be.flip()
+
+    capsule = be.loadHud("capsule", pos=(20, 20), size=(160, 40), color=green)
+    rejects(ValueError, capsule.points, points)
+    rejects(ValueError, capsule.thickness, 4)
+    capsule.render()
+    assert pixel(22, 22) == black and pixel(21, 40) == green
+    assert pixel(40, 21) == green and pixel(157, 21) == green
+    assert pixel(175, 23) == black and pixel(100, 40) == green
+    be.flip()
+    capsule.render(size=(40, 140), opacity=0.5)
+    assert pixel(21, 21) == black and pixel(40, 155)[1] in (127, 128)
+    assert pixel(21, 45)[1] in (127, 128)
+    be.flip()
+    capsule.render(size=(120, 40), rotation=90, pos=(60, 70), opacity=1)
+    assert pixel(120, 35) == green and pixel(70, 90) == black
+    be.flip()
+    for obj in (line, poly, capsule):
+        obj.unload()
+        obj.render()
+        assert pixel() == black
+        be.flip()
+    print("HUD_POINTS_OK", sys.version.split()[0])
+
+
 be.setFPS(0)
 with TemporaryDirectory() as tmp:
     be.start(240, 180)
     try:
         old_model = models(Path(tmp))
         old_hud = huds(Path(tmp))
+        custom_huds(Path(tmp))
     finally:
         be.quit()
     be.start(240, 180)
