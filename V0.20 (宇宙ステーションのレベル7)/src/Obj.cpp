@@ -1,4 +1,5 @@
 #include "Assets.h"
+#include "AssetPath.h"
 
 #include <array>
 #include <charconv>
@@ -43,12 +44,88 @@ std::uint32_t indexOf(View text, std::size_t count) {
         throw std::runtime_error("OBJ index out of range");
     return static_cast<std::uint32_t>(i > 0 ? i - 1 : static_cast<std::int64_t>(count) + i);
 }
+std::string text(View value) {
+    auto first = value.find_first_not_of(" \t\r");
+    if (first == View::npos) return {};
+    value = value.substr(first, value.find_last_not_of(" \t\r") - first + 1);
+    if (value.size() > 1 && value.front() == '"' && value.back() == '"')
+        value = value.substr(1, value.size()-2);
+    return std::string(value);
+}
+
+struct Materials {
+    fs::path root;
+    std::unordered_map<std::string, std::size_t> names;
+    std::vector<Surface> surfaces{Surface{}};
+
+    std::size_t id(const std::string& name) {
+        if (name.empty()) return 0;
+        auto [it, added] = names.try_emplace(name, surfaces.size());
+        if (added) surfaces.emplace_back();
+        return it->second;
+    }
+
+    void read(const std::string& name) {
+        auto file = localAsset(root, root, name);
+        if (file.empty()) return; // missing optional MTL leaves the geometry usable
+        std::ifstream in(file);
+        std::string line;
+        std::size_t current = 0;
+        while (std::getline(in, line)) {
+            View rest = View(line).substr(0, line.find('#'));
+            auto tag = word(rest);
+            if (tag == "newmtl") { current = id(text(rest)); continue; }
+            if (!current) continue;
+            auto& surface = surfaces[current];
+            try {
+                if (tag == "Kd") {
+                    std::array<float,3> rgb{};
+                    for (float& c : rgb) c = std::clamp(number<float>(word(rest)), 0.f, 1.f);
+                    std::copy(rgb.begin(), rgb.end(), surface.color.begin());
+                } else if (tag == "d" || tag == "Tr") {
+                    float alpha = std::clamp(number<float>(word(rest)), 0.f, 1.f);
+                    surface.color[3] = tag == "d" ? alpha : 1.f-alpha;
+                } else if (tag == "map_Kd") {
+                    // Skip standard map options while retaining spaces in filenames.
+                    while (true) {
+                        auto prev = rest;
+                        auto opt = word(rest);
+                        if (opt.empty() || opt.front() != '-') { rest = prev; break; }
+                        if (opt == "-o" || opt == "-s" || opt == "-t") {
+                            for (int i=0; i<3; ++i) {
+                                auto before = rest;
+                                try { number<float>(word(rest)); }
+                                catch (const std::runtime_error&) { rest = before; break; }
+                            }
+                        } else {
+                            word(rest);
+                            if (opt == "-mm") word(rest);
+                        }
+                    }
+                    auto path = localAsset(root, fs::path(file).parent_path(), text(rest));
+                    if (path.empty()) path = localAsset(root, root, text(rest));
+                    if (!path.empty()) {
+                        surface.texture = std::make_shared<TextureRef>();
+                        surface.texture->key = path;
+                    }
+                }
+            } catch (const std::runtime_error&) {
+                // Ignore a malformed optional material property, not the geometry.
+            }
+        }
+    }
+};
+
 } // namespace
 
-MeshData loadObj(const std::string& path) {
+MeshData loadObj(const std::string& path, bool materials) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot open model: " + path);
     MeshData mesh;
+    Materials library;
+    if (materials) library.root = fs::canonical(path).parent_path();
+    std::size_t active = 0;
+    bool faceUV = false;
     std::vector<std::array<float, 3>> positions;
     std::vector<std::array<float, 2>> uvs;
     std::unordered_map<std::uint64_t, std::uint32_t> unique;
@@ -63,6 +140,7 @@ MeshData loadObj(const std::string& path) {
             auto tex = item.substr(0, item.find('/')); // ignore normal indices
             if (!tex.empty()) t = indexOf(tex, uvs.size());
         }
+        faceUV |= t != noUV;
         std::uint64_t key = (std::uint64_t(p) << 32) | t;
         auto [it, added] = unique.try_emplace(key, static_cast<std::uint32_t>(unique.size()));
         if (added) {
@@ -89,7 +167,19 @@ MeshData loadObj(const std::string& path) {
             } else if (tag == "vt") {
                 if (uvs.size() >= noUV) throw std::runtime_error("too many texture coordinates");
                 uvs.push_back({number<float>(word(rest)), number<float>(word(rest))});
+            } else if (materials && tag == "mtllib") {
+                if (!localAsset(library.root, library.root, text(rest)).empty())
+                    library.read(text(rest));
+                else while (true) {
+                    auto name = word(rest);
+                    if (name.empty()) break;
+                    library.read(text(name));
+                }
+            } else if (materials && tag == "usemtl") {
+                active = library.id(text(rest));
             } else if (tag == "f") {
+                faceUV = false;
+                auto firstIndex = static_cast<std::uint32_t>(mesh.indices.size());
                 // Emit a triangle fan as we parse each corner. No temporary face array.
                 auto first = vertex(word(rest));
                 auto prev = vertex(word(rest));
@@ -103,6 +193,10 @@ MeshData loadObj(const std::string& path) {
                     prev = current;
                     token = word(rest);
                 } while (!token.empty());
+                if (mesh.ranges.empty() || mesh.ranges.back().surface != active ||
+                    mesh.ranges.back().hasUV != faceUV)
+                    mesh.ranges.push_back({firstIndex, 0, active, faceUV});
+                mesh.ranges.back().count += static_cast<std::uint32_t>(mesh.indices.size()) - firstIndex;
             }
         }
         if (file.bad()) throw std::runtime_error("read error");
@@ -110,6 +204,7 @@ MeshData loadObj(const std::string& path) {
     } catch (const std::runtime_error& e) {
         throw std::runtime_error(path + ", line " + std::to_string(n) + ": " + e.what());
     }
+    mesh.surfaces = std::move(library.surfaces);
     return mesh;
 }
 } // namespace blue

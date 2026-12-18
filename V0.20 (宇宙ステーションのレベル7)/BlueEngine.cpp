@@ -31,7 +31,7 @@ namespace py = nanobind;
 
 //---------------- How a model reaches the screen (GPU pipeline) ----------------
 //Load time, once per model (the CPU only copies data):
-//  blue::loadObj (or makePlane) gives the vertices (x,y,z,u,v) and the triangle indices -> they are copied to the GPU:
+//  blue::loadMesh (or makePlane) gives the vertices (x,y,z,u,v) and the triangle indices -> they are copied to the GPU:
 //    VBO = the vertices, EBO = the triangle indices, VAO = remembers how both are read
 //Every frame, for each model.render():
 //  CPU: builds ONE matrix (projection * camera * model position/rotation/scale) and sends it as a uniform
@@ -97,11 +97,16 @@ struct Mesh{
 };
 
 //Model data (the vertices are kept only in the GPU)
+struct Batch {
+    std::uint32_t first, count;
+    GLuint texture;
+    std::array<float, 4> color;
+};
+
 struct Model_set{
     Mesh mesh;
-    bool hasUV=false;       //the vertices have texture coordinates (the .obj had "vt")
-    bool uvTiles=false;     //some texture coordinate is outside 0..1 (the texture repeats); otherwise it never needs to wrap
-    GLuint texture=0; //OpenGL texture id (0 = no texture)
+    std::vector<Batch> batches;
+    std::vector<GLuint> textures; // one owner per texture, even if multiple batches use it
     int texW=0, texH=0; //texture size in pixels (used to give the flat plane the same proportion as the image)
     bool transparent=false; //true = the alpha channel of the texture is used (transparent pixels), false = alpha is ignored
     bool blank=false;       //plane created with neither .obj nor texture: with transparent=true it is not drawn at all
@@ -269,10 +274,11 @@ in vec2 vUV;
 uniform sampler2D uTex;
 uniform int uUseTex;
 uniform vec3 uShade;
+uniform float uSurfaceAlpha;
 uniform vec2 uAlphaRange; //a pixel is only drawn if uAlphaRange.x < alpha <= uAlphaRange.y ((-1, 2) = every pixel)
 out vec4 FragColor;
 void main(){
-    vec4 color=vec4(uShade,1.0);
+    vec4 color=vec4(uShade,uSurfaceAlpha);
     if (uUseTex!=0) color*=texture(uTex,vUV);
     if (color.a<=uAlphaRange.x || color.a>uAlphaRange.y) discard;
     FragColor=color;
@@ -281,7 +287,7 @@ void main(){
 
 struct Pipeline{
     GLuint program=0;
-    GLint uMVP=-1, uTex=-1, uUseTex=-1, uShade=-1, uAlphaRange=-1;
+    GLint uMVP=-1, uTex=-1, uUseTex=-1, uShade=-1, uSurfaceAlpha=-1, uAlphaRange=-1;
 
     static GLuint compile(GLenum type,const char* source){
         GLuint shader=gl.CreateShader(type);
@@ -329,6 +335,7 @@ struct Pipeline{
         uTex=gl.GetUniformLocation(program,"uTex");
         uUseTex=gl.GetUniformLocation(program,"uUseTex");
         uShade=gl.GetUniformLocation(program,"uShade");
+        uSurfaceAlpha=gl.GetUniformLocation(program,"uSurfaceAlpha");
         uAlphaRange=gl.GetUniformLocation(program,"uAlphaRange");
 
         gl.UseProgram(program);
@@ -395,22 +402,15 @@ struct HudPipeline{
 HudPipeline g_hudPipeline;
 Mesh g_hudQuad; //the square that every HUD is drawn with: 4 vertices and 2 triangles, created once in start()
 
-// Engine-owned buffers are released as soon as the OpenGL upload finishes.
-void loadModel(const std::string& path, Model_set& model) {
-    auto mesh = blue::loadObj(path);
-    if (!uploadMesh(model.mesh, mesh.vertices.data(), mesh.vertices.size(),
-                    mesh.indices.data(), mesh.indices.size()))
-        throw std::runtime_error("Could not upload the model: " + path);
-    model.uvTiles = mesh.tiles;
-    model.hasUV = mesh.hasUV;
-}
-
-// Both HUDs and model textures use the same RGBA8 loader.
-void loadTextureInto(const std::string& path, GLuint& texture, int& texW, int& texH, GLint wrap) {
+// External images and embedded textures both arrive in top-down RGBA8.
+unsigned textureLimit() {
     GLint limit = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
     if (limit <= 0) throw std::runtime_error("No texture storage available");
-    auto image = blue::loadImage(path, static_cast<unsigned>(limit));
+    return static_cast<unsigned>(limit);
+}
+
+GLuint uploadImage(const blue::Image& image, GLint wrap, const std::string& path) {
     while (glGetError() != GL_NO_ERROR) {}
     GLuint id = 0;
     glGenTextures(1, &id);
@@ -427,16 +427,63 @@ void loadTextureInto(const std::string& path, GLuint& texture, int& texW, int& t
         glDeleteTextures(1, &id);
         throw std::runtime_error("Could not upload the texture: " + path);
     }
-    texture = id;
-    texW = image.width;
-    texH = image.height;
+    return id;
 }
 
-void loadTexture(const std::string& path, Model_set& m, GLint wrap) {
-    loadTextureInto(path, m.texture, m.texW, m.texH, wrap);
+void loadTextureInto(const std::string& path, GLuint& texture, int& width, int& height, GLint wrap) {
+    const auto image = blue::loadImage(path, textureLimit());
+    texture = uploadImage(image, wrap, path);
+    width = image.width;
+    height = image.height;
 }
 
-//Builds a flat 2D model (like a sheet of paper) for a texture, used when loadModel gets a texture but no .obj
+void loadModel(const std::string& path, Model_set& model, const std::string& overridePath) {
+    auto mesh = blue::loadMesh(path, overridePath.empty());
+    if (!uploadMesh(model.mesh, mesh.vertices.data(), mesh.vertices.size(),
+                    mesh.indices.data(), mesh.indices.size()))
+        throw std::runtime_error("Could not upload the model: " + path);
+    const auto limit = textureLimit();
+    const GLint wrap = mesh.tiles ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+    std::unordered_map<std::string, GLuint> cache;
+    model.textures.reserve(mesh.surfaces.size()+1);
+    auto resolve = [&](const blue::TextureRef& source) -> GLuint {
+        auto [it, fresh] = cache.try_emplace(source.key, 0);
+        if (!fresh) return it->second;
+        try {
+            if (source.raw.width) {
+                if (unsigned(source.raw.width)>limit || unsigned(source.raw.height)>limit)
+                    throw std::runtime_error("Embedded texture exceeds the GPU size limit");
+                it->second = uploadImage(source.raw, wrap, source.key);
+            } else {
+                auto img = source.encoded.empty() ? blue::loadImage(source.key, limit)
+                                                  : blue::decodeImage(source.encoded, limit);
+                it->second = uploadImage(img, wrap, source.key);
+            }
+            model.textures.push_back(it->second);
+        } catch (const std::runtime_error& e) {
+            // A missing optional texture should not discard valid geometry.
+            std::cerr << "Drawing without a texture (" << source.key << "): " << e.what() << '\n';
+        }
+        return it->second;
+    };
+    blue::TextureRef replacement;
+    replacement.key = overridePath;
+    for (auto& range : mesh.ranges) {
+        const auto& surface = mesh.surfaces.at(range.surface);
+        const auto* ref = overridePath.empty() ? surface.texture.get() : &replacement;
+        GLuint id = ref && range.hasUV ? resolve(*ref) : 0;
+        if (!model.batches.empty()) {
+            auto& last = model.batches.back();
+            if (last.texture == id && last.color == surface.color && last.first+last.count == range.first) {
+                last.count += range.count;
+                continue;
+            }
+        }
+        model.batches.push_back({range.first, range.count, id, surface.color});
+    }
+}
+
+//Builds a flat 2D model (like a sheet of paper) for a texture, used when loadModel gets only a texture
 //It lies on the XY plane, centered on the origin and facing +Z (towards a camera that looks down -Z).
 //Its height is 1 unit and its width keeps the proportion of the image, so the picture is never stretched.
 //There is no face culling in drawModel, so both sides of the paper are visible.
@@ -454,12 +501,12 @@ void makePlane(Model_set&m){
     };
     const uint32_t indices[6]={0,1,2, 0,2,3}; //two triangles
     if (!uploadMesh(m.mesh,vertices,4*VERTEX_FLOATS,indices,6)) throw std::runtime_error("The GPU could not store the plane");
-    m.hasUV=true;
+    m.batches.push_back({0, 6, m.textures.empty() ? 0u : m.textures.front(), {1,1,1,1}});
 }
 
 void applyProjection(); //defined below, next to the other engine functions
 
-//Draws the model with one draw call. The position of every vertex is calculated by the vertex shader on the GPU;
+//Draws contiguous ranges sharing the same color and texture. The position of every vertex is calculated by the vertex shader on the GPU;
 //the CPU only builds the matrix: model (scale -> rotate X, then Y, then Z -> position relative to the camera),
 //then the camera rotation (pitch, then yaw), then the projection
 void drawModel(Model_set& m){
@@ -480,42 +527,30 @@ void drawModel(Model_set& m){
     float mvpf[16];
     for (int i=0; i<16; i++) mvpf[i]=(float)mvp.m[i];
 
-    //Only textures if there is an image and the vertices have uv
-    bool useTex=m.texture!=0 && m.hasUV;
-    //Transparency (only for textured models) is drawn in two passes, so it does not depend on the order of the render() calls:
-    //  1) the (almost) opaque pixels, drawn normally and writing the depth
-    //  2) the semi-transparent pixels (soft edges, glass): blended with what is already on the screen but NOT writing the depth.
-    //     A pixel that does not write depth cannot hide a model that is drawn after it, so no border of the window color is left
-    //     around the model. Fully transparent pixels are not drawn at all.
-    //Several semi-transparent models (glass over glass) still need to be drawn from the farthest to the nearest
-    bool useAlpha=m.transparent && useTex;
-    const float OPAQUE_ALPHA=0.99f;   //alpha above this counts as opaque
-    const float CLEAR_ALPHA=0.01f;    //alpha up to this counts as fully transparent
-
     g_pipeline.use();
     gl.UniformMatrix4fv(g_pipeline.uMVP,1,GL_FALSE,mvpf);
-    gl.Uniform3f(g_pipeline.uShade,g_shade[0],g_shade[1],g_shade[2]);
-    gl.Uniform1i(g_pipeline.uUseTex,useTex?1:0);
-
-    if (useTex) glBindTexture(GL_TEXTURE_2D,m.texture);
     gl.BindVertexArray(m.mesh.vao);
-
-    if (!useAlpha){
-        gl.Uniform2f(g_pipeline.uAlphaRange,-1.0f,2.0f);   //every pixel, alpha is ignored
-        glDrawElements(GL_TRIANGLES,m.mesh.indexCount,GL_UNSIGNED_INT,(const void*)0);
-    }else{
-        //Pass 1: opaque pixels
-        gl.Uniform2f(g_pipeline.uAlphaRange,OPAQUE_ALPHA,2.0f);
-        glDrawElements(GL_TRIANGLES,m.mesh.indexCount,GL_UNSIGNED_INT,(const void*)0);
-
-        //Pass 2: semi-transparent pixels (blended, no depth writing)
-        gl.Uniform2f(g_pipeline.uAlphaRange,CLEAR_ALPHA,OPAQUE_ALPHA);
+    // Complete the opaque pass for every material before blending any of them.
+    auto drawRanges = [&](float lower, float upper) {
+        gl.Uniform2f(g_pipeline.uAlphaRange, lower, upper);
+        for (const auto& batch : m.batches) {
+            const auto& c = batch.color;
+            gl.Uniform3f(g_pipeline.uShade, g_shade[0]*c[0], g_shade[1]*c[1], g_shade[2]*c[2]);
+            gl.Uniform1f(g_pipeline.uSurfaceAlpha, c[3]);
+            gl.Uniform1i(g_pipeline.uUseTex, batch.texture ? 1 : 0);
+            if (batch.texture) glBindTexture(GL_TEXTURE_2D, batch.texture);
+            auto offset = std::uintptr_t(batch.first)*sizeof(std::uint32_t);
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(batch.count), GL_UNSIGNED_INT,
+                           reinterpret_cast<const void*>(offset));
+        }
+    };
+    if (!m.transparent) drawRanges(-1.f, 2.f);
+    else {
+        drawRanges(0.99f, 2.f);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
-        glDrawElements(GL_TRIANGLES,m.mesh.indexCount,GL_UNSIGNED_INT,(const void*)0);
-
-        //Puts the state back so the next model is not affected
+        drawRanges(0.01f, 0.99f);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
@@ -592,10 +627,12 @@ public:
     //After this the model is not drawn anymore
     void unload(){
         if (g_glAlive){
-            if (data.texture!=0) glDeleteTextures(1,&data.texture);
+            if (!data.textures.empty())
+                glDeleteTextures(static_cast<GLsizei>(data.textures.size()), data.textures.data());
             destroyMesh(data.mesh);
         }
-        data.texture=0;
+        data.textures.clear();
+        data.batches.clear();
         data.mesh=Mesh();
     }
 };
@@ -1025,19 +1062,13 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
         }else{
             //Plane mode: the texture is the whole point, so failing to load it is an error
             //(the plane never needs the texture to repeat, so its edges are clamped)
-            loadTexture(texture, md->data, GL_CLAMP_TO_EDGE);
+            auto& data = md->data;
+            data.textures.emplace_back(0);
+            loadTextureInto(texture, data.textures.back(), data.texW, data.texH, GL_CLAMP_TO_EDGE);
         }
         makePlane(md->data);
     } else {
-        loadModel(obj, md->data);
-        if (!texture.empty()) {
-            // V0.15 keeps a valid OBJ visible when only its optional texture fails.
-            try {
-                loadTexture(texture, md->data, md->data.uvTiles ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-            } catch (const std::runtime_error& e) {
-                std::cerr << "Drawing without a texture: " << e.what() << '\n';
-            }
-        }
+        loadModel(obj, md->data, texture);
     }
 
     forgetReleasedModels();

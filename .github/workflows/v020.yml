@@ -30,7 +30,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsdl2-dev libgl-dev zlib1g-dev nasm libturbojpeg0-dev libgl1-mesa-dri libglx-mesa0 xvfb xauth
+          sudo apt-get install -y --no-install-recommends libsdl2-dev libgl-dev zlib1g-dev nasm libturbojpeg0-dev libwebp-dev libgl1-mesa-dri libglx-mesa0 xvfb xauth
           python3.12 -m pip install nanobind==3.1.0
       - name: Restore the static import libraries
         id: formats
@@ -94,7 +94,7 @@ jobs:
       - name: Check native asset readers with sanitizers
         run: |
           c++ -std=c++17 -O1 -Wall -Wextra -g -fsanitize=address,undefined -fno-omit-frame-pointer \
-            tests/assets.cpp src/{Image,Jpeg,Png,Obj}.cpp -lz -lturbojpeg -o "$RUNNER_TEMP/assets"
+            tests/assets.cpp src/{Image,Jpeg,Png,Obj}.cpp -lz -lturbojpeg -lwebp -o "$RUNNER_TEMP/assets"
           UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/assets" "$RUNNER_TEMP"
       - name: Check out libjpeg-turbo 3.2.2
         uses: actions/checkout@v6
@@ -122,7 +122,7 @@ jobs:
           test "$(find . -name '*.so' | wc -l)" -eq 2
           for f in *.so; do
             readelf -d "$f" | grep NEEDED
-            if readelf -d "$f" | grep -Ei 'libpython|libturbojpeg'; then exit 1; fi
+            if readelf -d "$f" | grep -Ei 'libpython|libturbojpeg|libwebp|libassimp'; then exit 1; fi
           done
           sha256sum *.so | tee SHA256SUMS
       - name: Render with isolated interpreters and no site packages

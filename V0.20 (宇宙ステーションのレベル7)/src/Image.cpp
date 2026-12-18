@@ -4,6 +4,7 @@
 #include <array>
 #include <cstring>
 #include <fstream>
+#include <webp/decode.h>
 #include <stdexcept>
 
 namespace blue {
@@ -116,6 +117,26 @@ Image targa(const Bytes& bytes, unsigned limit) {
 }
 } // namespace
 
+Image decodeImage(const Bytes& bytes, unsigned limit) {
+    if (bytes.size() < 2 || bytes.size() > 256u*1024*1024)
+        throw std::runtime_error("Invalid image size");
+    Image image;
+    if (bytes.size() >= 12 && !std::memcmp(bytes.data(),"RIFF",4) &&
+        !std::memcmp(bytes.data()+8,"WEBP",4)) {
+        WebPBitstreamFeatures info{};
+        if (WebPGetFeatures(bytes.data(),bytes.size(),&info) != VP8_STATUS_OK || info.has_animation)
+            throw std::runtime_error("Expected a static WebP texture");
+        image.allocate(info.width, info.height, limit);
+        if (!WebPDecodeRGBAInto(bytes.data(),bytes.size(),image.rgba.data(),image.rgba.size(),image.width*4))
+            throw std::runtime_error("Cannot decode WebP");
+    } else if (bytes[0] == 137 && bytes[1] == 'P') image = decodePng(bytes, limit);
+    else if (bytes[0] == 255 && bytes[1] == 216) image = decodeJpeg(bytes, limit);
+    else if (bytes[0] == 'B' && bytes[1] == 'M') image = bitmap(bytes, limit);
+    else image = targa(bytes, limit);
+    image.extendEdges();
+    return image;
+}
+
 Image loadImage(const std::string& path, unsigned limit) {
     try {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -125,13 +146,7 @@ Image loadImage(const std::string& path, unsigned limit) {
         Bytes bytes(static_cast<std::size_t>(length));
         file.seekg(0, std::ios::beg);
         if (!file.read(reinterpret_cast<char*>(bytes.data()), length)) throw std::runtime_error("Read error");
-        Image image;
-        if (bytes[0] == 137 && bytes[1] == 'P') image = decodePng(bytes, limit);
-        else if (bytes[0] == 255 && bytes[1] == 216) image = decodeJpeg(bytes, limit);
-        else if (bytes[0] == 'B' && bytes[1] == 'M') image = bitmap(bytes, limit);
-        else image = targa(bytes, limit);
-        image.extendEdges();
-        return image;
+        return decodeImage(bytes, limit);
     } catch (const std::runtime_error& err) {
         throw std::runtime_error(path + ": " + err.what());
     }

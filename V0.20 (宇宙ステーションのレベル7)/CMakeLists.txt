@@ -32,6 +32,10 @@ find_package(OpenGL REQUIRED)
 find_package(Threads REQUIRED)
 
 find_package(ZLIB REQUIRED)
+find_path(ASSIMP_HEADERS assimp/Importer.hpp REQUIRED)
+find_library(ASSIMP_LIB NAMES assimp REQUIRED)
+find_path(WEBP_HEADERS webp/decode.h REQUIRED)
+find_library(WEBP_LIB NAMES webpdecoder webp REQUIRED)
 find_path(TURBOJPEG_INCLUDE_DIR turbojpeg.h REQUIRED)
 # Distribution archives may lack PIC. Opt in only with a PIC build.
 option(BLUEENGINE_STATIC_JPEG "Link libturbojpeg.a into each extension" OFF)
@@ -43,7 +47,7 @@ else()
     set(JPEG_CODEC "${TURBOJPEG_LIBRARY}")
 endif()
 
-set(ENGINE_SOURCES BlueEngine.cpp src/Gpu.cpp src/Obj.cpp src/Image.cpp src/Png.cpp src/Jpeg.cpp)
+set(ENGINE_SOURCES BlueEngine.cpp src/Gpu.cpp src/Obj.cpp src/Scene.cpp src/Image.cpp src/Png.cpp src/Jpeg.cpp)
 if(BLUEENGINE_STABLE_ABI)
     nanobind_add_module(BlueEngine NB_STATIC STABLE_ABI ${ENGINE_SOURCES})
 else()
@@ -51,9 +55,11 @@ else()
 endif()
 
 target_compile_features(BlueEngine PRIVATE cxx_std_17)
-target_include_directories(BlueEngine PRIVATE "${TURBOJPEG_INCLUDE_DIR}")
-target_link_options(BlueEngine PRIVATE "LINKER:--exclude-libs,libturbojpeg.a")
+target_include_directories(BlueEngine PRIVATE "${TURBOJPEG_INCLUDE_DIR}" "${ASSIMP_HEADERS}" "${WEBP_HEADERS}")
+target_link_options(BlueEngine PRIVATE "LINKER:--exclude-libs,libturbojpeg.a:libassimp.a:libwebpdecoder.a")
 target_link_libraries(BlueEngine PRIVATE
+    "${ASSIMP_LIB}"
+    "${WEBP_LIB}"
     "${JPEG_CODEC}"
     ZLIB::ZLIB
     PkgConfig::SDL2
