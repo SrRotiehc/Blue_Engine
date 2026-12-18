@@ -54,9 +54,14 @@ jobs:
         run: |
           cd Compilations
           for v in 3.11 3.12 3.13 3.14 3.15; do
-            xvfb-run -a python$v -u -X faulthandler - < ../smoke.py
+            xvfb-run -a python$v -u -X faulthandler ../smoke.py
           done
           sha256sum -c SHA256SUMS
+      - name: Check CPython stable ABI imports
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/python" -m pip install -q abi3audit
+          "$RUNNER_TEMP/audit/bin/abi3audit" --verbose --strict --assume-minimum-abi3 3.12 Compilations/BlueEngine.abi3.so
       - uses: actions/upload-artifact@v4
         with:
           name: BlueEngine-V0.15-Linux-x86_64

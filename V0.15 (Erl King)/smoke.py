@@ -5,13 +5,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-import BlueEngine as be
 from PIL import Image
+
+directory = Path(__file__).resolve().parent / "Compilations"
+sys.path.insert(0, str(directory))
+import BlueEngine as be
 
 module = Path(be.__file__).resolve()
 name = ("BlueEngine.cpython-311-x86_64-linux-gnu.so"
         if sys.version_info[:2] == (3, 11) else "BlueEngine.abi3.so")
-assert module == Path.cwd() / name, module
+assert module == directory / name, module
 print(sys.version, module, hashlib.sha256(module.read_bytes()).hexdigest())
 be.camera.pos((0, 0, 5))
 be.camera.yaw(360)
