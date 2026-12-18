@@ -73,6 +73,9 @@ int main(int argc, char** argv) {
     edges.extendEdges();
     assert(edges.rgba == Bytes({210,30,0,255, 158,22,30,0, 0,0,120,85, 0,0,120,0, 0,0,120,0, 1,2,3,0}));
     auto palette = png(2,1,1,3,{0,64});
+    writeFile(path, std::string(palette.begin(), palette.end()));
+    auto texture = blue::loadImage(path, 8);
+    assert(texture.rgba == Bytes({1,2,3,255,1,2,3,0}));
     auto image = blue::decodePng(palette, 8);
     assert(image.rgba == Bytes({1,2,3,255,9,8,7,0}));
     assert(blue::decodePng(png(1,1,16,4,{0,0x12,0x34,0xfe,0xdc}), 8).rgba == Bytes({18,18,18,254}));

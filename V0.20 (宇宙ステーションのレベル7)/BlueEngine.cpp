@@ -859,7 +859,13 @@ void updateFrame(bool first) {
 
 int mouseButton(const py::object& button) {
     if (py::isinstance<py::str>(button)) {
-        std::string name = py::cast<std::string>(button.attr("strip")().attr("lower")().attr("replace")(" button", ""));
+        auto name = py::cast<std::string>(button);
+        auto whitespace = " \t\n\r\v\f";
+        name.erase(0, name.find_first_not_of(whitespace));
+        name.erase(name.find_last_not_of(whitespace) + 1);
+        for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (name.size() >= 7 && name.compare(name.size()-7, 7, " button") == 0)
+            name.resize(name.size()-7);
         static const char* names[] = {"left", "middle", "right", "x1", "x2"};
         for (int i=0; i<5; ++i) if (name == names[i]) return i+1;
         throw py::value_error(("Unknown mouse button: " + name).c_str());
@@ -981,7 +987,8 @@ void printVersions() {
                std::to_string(py::cast<int>(parts[2]));
     };
     print("BlueEngine", info["engine"]);
-    print("  Python    ", std::string(Py_GetVersion()).substr(0, std::string(Py_GetVersion()).find(' ')), "(CPython)");
+    std::string version = Py_GetVersion();
+    print("  Python    ", version.substr(0, version.find(' ')), "(CPython)");
     print("  nanobind  ", dotted(info["nanobind"]));
     print("  SDL2      ", dotted(info["sdl_linked"]), "(running) |", dotted(info["sdl_compiled"]), "(built with)");
     if (g_glAlive) print("  OpenGL    ", info["opengl"], "| GLSL", info["glsl"], "|", info["renderer"]);

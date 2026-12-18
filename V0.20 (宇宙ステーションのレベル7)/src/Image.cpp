@@ -123,6 +123,7 @@ Image loadImage(const std::string& path, unsigned limit) {
         auto length = file.tellg();
         if (length < 2 || length > 256*1024*1024) throw std::runtime_error("Invalid image size");
         Bytes bytes(static_cast<std::size_t>(length));
+        file.seekg(0, std::ios::beg);
         if (!file.read(reinterpret_cast<char*>(bytes.data()), length)) throw std::runtime_error("Read error");
         Image image;
         if (bytes[0] == 137 && bytes[1] == 'P') image = decodePng(bytes, limit);
