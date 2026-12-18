@@ -6,11 +6,11 @@ set(BLUEENGINE_PYTHON_TARGET "3.11" CACHE STRING
 set_property(CACHE BLUEENGINE_PYTHON_TARGET PROPERTY STRINGS "3.11" "3.12")
 
 if(BLUEENGINE_PYTHON_TARGET STREQUAL "3.11")
-    find_package(Python 3.11 REQUIRED
+    find_package(Python 3.11 EXACT REQUIRED
         COMPONENTS Interpreter Development.Module)
     set(BLUEENGINE_STABLE_ABI OFF)
 elseif(BLUEENGINE_PYTHON_TARGET STREQUAL "3.12")
-    find_package(Python 3.12 REQUIRED
+    find_package(Python 3.12 EXACT REQUIRED
         COMPONENTS Interpreter Development.Module
         OPTIONAL_COMPONENTS Development.SABIModule)
     if(NOT Python_Development.SABIModule_FOUND)
@@ -38,6 +38,10 @@ configure_file(
     "${CMAKE_CURRENT_BINARY_DIR}/main.py"
     COPYONLY
 )
+
+# The assembler does not list .incbin inputs in the compiler dependency file.
+set_property(SOURCE BlueEngine.cpp APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_BINARY_DIR}/main.py")
 
 if(BLUEENGINE_STABLE_ABI)
     nanobind_add_module(BlueEngine NB_STATIC STABLE_ABI BlueEngine.cpp)
