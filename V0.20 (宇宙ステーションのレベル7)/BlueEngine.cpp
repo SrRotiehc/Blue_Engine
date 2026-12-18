@@ -1,5 +1,6 @@
 #include <nanobind/nanobind.h>
 #include "src/Primitives.h"
+#include "src/Physics.h"
 #include "src/Audio.h"
 #include "src/Window.h"
 #include "src/Lighting.h"
@@ -95,7 +96,9 @@ void loadGLFunctions(){
 //  EBO (element buffer): the vertex indices of every triangle (3 per triangle), so shared vertices are stored once
 //  VAO (vertex array):   remembers how the VBO is read (which floats are the position and which are the uv) and which EBO goes with it
 constexpr int VERTEX_FLOATS = blue::MeshData::stride;
+namespace phys = blue::physics;
 struct Mesh{
+    phys::Bounds bounds;
     GLuint vao=0, vbo=0, ebo=0, normals=0;
     GLsizei indexCount=0;
 };
@@ -110,7 +113,7 @@ struct Batch {
 
 using Color = std::array<double,3>;
 
-auto colorTuple(const Color& rgb) {
+auto vectorTuple(const Color& rgb) {
     return std::make_tuple(rgb[0], rgb[1], rgb[2]);
 }
 
@@ -126,16 +129,14 @@ struct MaterialSet {
     std::vector<GLuint> textures;
     ~MaterialSet();
 };
-struct Model_set{
+struct Model_set : phys::Transform {
     std::shared_ptr<Mesh> mesh;
     Color color{255,255,255};
     std::shared_ptr<MaterialSet> material=std::make_shared<MaterialSet>();
     bool lit=true, castShadow=true, receiveShadow=true;
     bool transparent=false; //true = the alpha channel of the texture is used (transparent pixels), false = alpha is ignored
     bool blank=false;       //plane created with neither .obj nor texture: with transparent=true it is not drawn at all
-    double pos[3]={0.0,0.0,0.0};
-    float scale[3]={1.0f,1.0f,1.0f};   //x, y, z
-    float rot[3]={0.0f,0.0f,0.0f};     //x, y, z (degrees)
+
 };
 
 //In case these ever changes
@@ -517,6 +518,7 @@ std::shared_ptr<Mesh> uploadModelMesh(const blue::MeshData& data, const std::str
     if (!uploadMesh(*mesh, data.vertices.data(), data.vertices.size(),
                     data.indices.data(), data.indices.size()))
         throw std::runtime_error("Could not upload the model: " + name);
+    mesh->bounds=phys::Bounds::fromVertices(data.vertices.data(),data.vertices.size()/VERTEX_FLOATS,VERTEX_FLOATS);
     if (!data.normals.empty()) {
         if (data.normals.size()!=data.vertices.size()/VERTEX_FLOATS)
             throw std::runtime_error("Inconsistent vertex normals");
@@ -813,9 +815,47 @@ float scaleFactor(float s){
 }
 
 //A model that python holds. Its texture is freed when python releases it or when the engine quits
+phys::World physicsWorld;
+bool physicsAuto=true, physicsStepped=false;
+
 class Model{
 public:
     Model_set data;
+    bool sphereMesh=false;
+    std::unique_ptr<phys::Body> body;
+
+    phys::Body& physics() {
+        if (!body) throw std::runtime_error("Call model.addPhysics() on a loaded model first");
+        return *body;
+    }
+    void removePhysics() {
+        if (body) physicsWorld.detach(*body);
+        body.reset();
+    }
+    void addPhysics(const std::string& kind,const std::string& collider,double mass,bool gravity,
+                    double friction,double restitution,bool sensor,
+                    const std::optional<phys::Vec>& size,const std::optional<phys::Vec>& offset) {
+        if (!data.mesh || !g_glAlive) throw std::runtime_error("Cannot attach physics to an unloaded model");
+        if (body) throw std::runtime_error("Remove the current physics body before replacing it");
+        phys::Type type;
+        if (kind=="dynamic") type=phys::Type::Dynamic;
+        else if (kind=="static") type=phys::Type::Static;
+        else if (kind=="kinematic") type=phys::Type::Kinematic;
+        else throw py::value_error("Expected dynamic, static or kinematic");
+        if (collider!="auto" && collider!="box" && collider!="sphere")
+            throw py::value_error("Expected auto, box or sphere");
+        auto bounds=data.mesh->bounds;
+        if (size) {
+            for (double x:*size) if (!(x>0)) throw py::value_error("Collider dimensions must be positive");
+            bounds.size=*size;
+        }
+        if (offset) bounds.center=*offset;
+        bool sphere=collider=="sphere" || (collider=="auto" && sphereMesh);
+        auto next=std::make_unique<phys::Body>(data,bounds,type,sphere,mass,gravity,friction,restitution,sensor);
+        (void)phys::Shape(*next);
+        physicsWorld.attach(*next);
+        body=std::move(next);
+    }
 
     Model()=default;
     Model(const Model&)=delete;
@@ -827,6 +867,7 @@ public:
     //Textures belong to the model. The final owner releases the shared buffers.
     //After this the model is not drawn anymore
     void unload(){
+        removePhysics();
         data.material.reset();
         data.mesh.reset();
     }
@@ -1031,6 +1072,9 @@ void engineQuit(){
     lightTarget.destroy();
     for (auto& w: g_models) if (auto m=w.lock()) m->unload();
     g_models.clear();
+    physicsWorld={};
+    physicsAuto=true;
+    physicsStepped=false;
     g_modelsPruneAt=64;
     for (auto& w: g_huds) if (auto h=w.lock()) h->unload();
     g_huds.clear();
@@ -1308,6 +1352,7 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
     data.receiveShadow=receiveShadow;
     data.color = checkColor(color);
     auto kind = obj.empty() ? blue::Primitive::Plane : blue::modelPrimitive(obj);
+    md->sphereMesh=kind==blue::Primitive::Sphere;
     if (kind == blue::Primitive::File) {
         loadModel(obj, data, texture);
     } else {
@@ -1433,7 +1478,20 @@ NB_MODULE(BlueEngine,m){
     m.def("quit", []() { frame.stopped = true; engineQuit(); });
     m.def("stop", []() { frame.stopped = true; });
     m.def("running", []() { return !frame.stopped; });
-    m.def("flip", []() { engineFlip(); updateFrame(false); });
+    m.def("flip", []() {
+        engineFlip();
+        updateFrame(false);
+        if (physicsAuto && !physicsStepped && !physicsWorld.empty()) physicsWorld.step(frame.delta);
+        physicsStepped=false;
+    });
+    m.def("setGravity",[](phys::Vec v){ physicsWorld.setGravity(v); },py::arg("gravity"));
+    m.def("getGravity",[](){ return vectorTuple(physicsWorld.gravity()); });
+    m.def("setPhysicsAuto",[](bool on){ physicsAuto=on; },py::arg("on"));
+    m.def("stepPhysics",[](double seconds){
+        requireGL();
+        physicsWorld.step(seconds);
+        physicsStepped=true;
+    },py::arg("dt"));
     m.def("deltaTime", []() { return frame.delta; });
     m.def("ver", &printVersions);
     blue::bindGpu(m, g_glAlive);
@@ -1647,11 +1705,31 @@ NB_MODULE(BlueEngine,m){
         //Called with a value it sets the transparency (model.transparent(True)), without a value it returns it
         .def("transparent",[](const Model& md){ return md.data.transparent; })
         .def("transparent",[](Model& md,bool on){ md.data.transparent=on; },py::arg("on"))
-        .def("color",[](const Model& md){ return colorTuple(md.data.color); })
+        .def("color",[](const Model& md){ return vectorTuple(md.data.color); })
         .def("color",[](Model& md,const Color& rgb){ md.data.color=checkColor(rgb); },py::arg("color"))
         .def("lighting",[](Model& md,bool on){ md.data.lit=on; },py::arg("on"))
         .def("castShadow",[](Model& md,bool on){ md.data.castShadow=on; },py::arg("on"))
         .def("receiveShadow",[](Model& md,bool on){ md.data.receiveShadow=on; },py::arg("on"))
+        .def("addPhysics",&Model::addPhysics,
+             py::arg("body")="dynamic",py::arg("collider")="auto",py::arg("mass")=1.,
+             py::arg("gravity")=true,py::arg("friction")=.5,py::arg("restitution")=0.,
+             py::arg("sensor")=false,py::arg("size")=py::none(),py::arg("offset")=py::none())
+        .def("removePhysics",&Model::removePhysics)
+        .def("hasPhysics",[](const Model& m){ return bool(m.body); })
+        .def("velocity",[](Model& m){ return vectorTuple(m.physics().velocity); })
+        .def("velocity",[](Model& m,phys::Vec v){ m.physics().setVelocity(v); },py::arg("xyz"))
+        .def("velocity",[](Model& m,double x,double y,double z){ m.physics().setVelocity({x,y,z}); },
+             py::arg("x"),py::arg("y"),py::arg("z"))
+        .def("force",[](Model& m){ return vectorTuple(m.physics().force); })
+        .def("force",[](Model& m,phys::Vec v){ m.physics().setForce(v); },py::arg("xyz"))
+        .def("applyImpulse",[](Model& m,phys::Vec v){ m.physics().impulse(v); },py::arg("xyz"))
+        .def("gravity",[](Model& m){ return m.physics().gravity; })
+        .def("gravity",[](Model& m,bool on){ m.physics().gravity=on; },py::arg("on"))
+        .def("collision",[](Model& m){ return m.physics().collision; })
+        .def("collision",[](Model& m,bool on){ m.physics().collision=on; },py::arg("on"))
+        .def("collidesWith",[](Model& m,Model& other){ return m.physics().touches(other.physics()); },
+             py::arg("other"))
+        .def("isGrounded",[](Model& m){ return physicsWorld.grounded(m.physics()); })
         .def("render",&Model::render)
         .def("unload",&Model::unload);
 
@@ -1697,7 +1775,7 @@ NB_MODULE(BlueEngine,m){
                  setHudRotation(h.data, wrapAngle(h.data.rot+delta), pivot);
              },py::arg("degrees"),py::arg("pivot")=py::none(),
              "Turn by a signed number of degrees. Positive turns are counterclockwise.")
-        .def("color",[](const Hud& h){ return colorTuple(h.data.color); })
+        .def("color",[](const Hud& h){ return vectorTuple(h.data.color); })
         .def("color",[](Hud& h,const Color& rgb){ h.data.color=checkColor(rgb); },py::arg("color"))
         .def("points",[](const Hud& h) {
                  const auto p = h.data.points();
