@@ -1,7 +1,18 @@
-#include <pybind11/pybind11.h>
-#include <pybind11/numpy.h>
-#include <pybind11/stl.h>
-namespace py=pybind11;
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <cstdint>
+#include <nanobind/stl/array.h>
+#include <nanobind/stl/optional.h>
+#include <nanobind/stl/shared_ptr.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
+namespace py = nanobind;
+
+// The arrays produced by main.py are NumPy-owned, CPU-resident and contiguous.
+using FloatDataArray = py::ndarray<float, py::ndim<1>, py::c_contig, py::device::cpu>;
+using IndexDataArray = py::ndarray<std::uint32_t, py::ndim<1>, py::c_contig, py::device::cpu>;
+using RGBAImageArray = py::ndarray<std::uint8_t, py::shape<-1, -1, 4>, py::c_contig, py::device::cpu>;
+
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_opengl.h>
@@ -49,9 +60,9 @@ const char* PY_LOAD_TEXTURE="load_texture";
 //Runs the embedded main.py when BlueEngine is imported. main.py receives this module as "_raw" (the raw SDL data)
 //and the functions it marks with @_export are copied into this module (BlueEngine.flip, BlueEngine.keyDown...)
 void loadEmbeddedMain(py::module_ raw){
-    py::module_ sys=py::module_::import("sys");
-    py::module_ builtins=py::module_::import("builtins");
-    py::module_ mod=py::module_::import("types").attr("ModuleType")("_BlueEngine_loader");
+    py::module_ sys=py::module_::import_("sys");
+    py::module_ builtins=py::module_::import_("builtins");
+    py::module_ mod=py::module_::import_("types").attr("ModuleType")("_BlueEngine_loader");
     py::dict ns=mod.attr("__dict__");
     ns["_raw"]=raw;
 
@@ -68,7 +79,7 @@ void loadEmbeddedMain(py::module_ raw){
 
 //The embedded main.py (loadModel uses its load_obj and load_texture)
 py::module_ loaderModule(){
-    py::dict modules=py::module_::import("sys").attr("modules");
+    py::dict modules=py::module_::import_("sys").attr("modules");
     return modules["_BlueEngine_loader"].cast<py::module_>();
 }
 
@@ -447,17 +458,19 @@ bool loadModel(const std::string& path,Model_set&m){
         //res = (vertex_data, indices, has_uv)
         //  vertex_data: float32, VERTEX_FLOATS per vertex (x,y,z,u,v)    -> VBO
         //  indices:     uint32, 3 per triangle (main.py already split the faces) -> EBO
-        auto vdata=res[0].cast<py::array_t<float,py::array::c_style|py::array::forcecast>>();
-        auto idx=res[1].cast<py::array_t<uint32_t,py::array::c_style|py::array::forcecast>>();
+        auto vdata=res[0].cast<FloatDataArray>();
+        auto idx=res[1].cast<IndexDataArray>();
         bool hasUV=res[2].cast<bool>();
 
-        size_t vertexCount=(size_t)vdata.size()/VERTEX_FLOATS;
-        if (vdata.size()%VERTEX_FLOATS!=0 || vertexCount==0 || idx.size()==0 || idx.size()%3!=0){
+        const size_t vertexFloats=vdata.shape(0);
+        const size_t indexCount=idx.shape(0);
+        size_t vertexCount=vertexFloats/VERTEX_FLOATS;
+        if (vertexFloats%VERTEX_FLOATS!=0 || vertexCount==0 || indexCount==0 || indexCount%3!=0){
             std::cout<<"The model has no valid triangles\n";
             return false;
         }
         const uint32_t* ip=idx.data();
-        for (py::ssize_t i=0; i<idx.size(); i++){
+        for (size_t i=0; i<indexCount; i++){
             if (ip[i]>=vertexCount){ std::cout<<"The model has a triangle that points to a vertex that does not exist\n"; return false; }
         }
 
@@ -471,13 +484,13 @@ bool loadModel(const std::string& path,Model_set&m){
         }
         m.uvTiles=tiles;
 
-        if (!uploadMesh(m.mesh,vdata.data(),(size_t)vdata.size(),ip,(size_t)idx.size())){
+        if (!uploadMesh(m.mesh,vdata.data(),vertexFloats,ip,indexCount)){
             std::cout<<"The GPU could not store the model\n";
             return false;
         }
         m.hasUV=hasUV;
         return true;
-    }catch(const py::error_already_set& e){
+    }catch(const py::python_error& e){
         std::cout<<"Python error: "<<e.what()<<"\n";
         return false;
     }
@@ -488,7 +501,7 @@ bool loadModel(const std::string& path,Model_set&m){
 bool loadTextureInto(const std::string& path,GLuint& texture,int& texW,int& texH,GLint wrap){
     try{
         py::module_ loader=loaderModule();
-        auto img=loader.attr(PY_LOAD_TEXTURE)(path).cast<py::array_t<uint8_t,py::array::c_style|py::array::forcecast>>();
+        auto img=loader.attr(PY_LOAD_TEXTURE)(path).cast<RGBAImageArray>();
         int h=(int)img.shape(0);
         int w=(int)img.shape(1);
         texW=w; texH=h;
@@ -502,7 +515,7 @@ bool loadTextureInto(const std::string& path,GLuint& texture,int& texW,int& texH
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,wrap);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,img.data());
         return true;
-    }catch(const py::error_already_set& e){
+    }catch(const py::python_error& e){
         std::cout<<"Python error: "<<e.what()<<"\n";
         return false;
     }
@@ -964,7 +977,7 @@ py::dict engineVersions(){
     SDL_version compiled; SDL_VERSION(&compiled);    //the SDL of the headers used to build this file
     d["sdl_linked"]=py::make_tuple((int)linked.major,(int)linked.minor,(int)linked.patch);
     d["sdl_compiled"]=py::make_tuple((int)compiled.major,(int)compiled.minor,(int)compiled.patch);
-    d["pybind11"]=py::make_tuple(PYBIND11_VERSION_MAJOR,PYBIND11_VERSION_MINOR,PYBIND11_VERSION_PATCH);
+    d["nanobind"]=py::make_tuple(NB_VERSION_MAJOR,NB_VERSION_MINOR,NB_VERSION_PATCH);
     d["compiler"]=std::string(BLUE_COMPILER);
     d["cpp"]=(long)__cplusplus;
     auto gl=[](GLenum name)->py::object{
@@ -1048,9 +1061,9 @@ std::shared_ptr<Hud> engineLoadHud(const std::string& image,std::array<double,2>
     return hud;
 }
 
-PYBIND11_MODULE(BlueEngine,m){
+NB_MODULE(BlueEngine,m){
     m.doc()="BlueEngine: window, input, camera and models controlled from python";
-    py::module_::import("atexit").attr("register")(py::cpp_function(&engineQuit));
+    py::module_::import_("atexit").attr("register")(py::cpp_function(&engineQuit));
 
     //Window and frame (start, quit, running, stop, flip and deltaTime are written in main.py and use these.
     //flip() is there because it also reads the events of the frame: _flip only shows what was drawn)
@@ -1107,10 +1120,10 @@ PYBIND11_MODULE(BlueEngine,m){
         .def("rotate",[](Camera& c,double dyaw,double dpitch){
                  double y=checkTurn(dyaw,"yaw"), p=checkTurn(dpitch,"pitch");
                  c.rotate((float)wrapAngle(y),(float)std::max(-360.0,std::min(360.0,p))); },py::arg("yaw")=0.0,py::arg("pitch")=0.0);
-    m.attr("camera")=py::cast(&g_camera,py::return_value_policy::reference);
+    m.attr("camera")=py::cast(&g_camera,py::rv_policy::reference);
 
     //Models
-    py::class_<Model,std::shared_ptr<Model>>(m,"Model")
+    py::class_<Model>(m,"Model")
         //Called with values they set them (model.pos(0,-1,-5)), called without values they return the current ones (model.pos())
         .def("pos",[](const Model& md){ return std::make_tuple(md.data.pos[0],md.data.pos[1],md.data.pos[2]); })
         .def("pos",[](Model& md,double x,double y,double z){ md.data.pos[0]=x; md.data.pos[1]=y; md.data.pos[2]=z; },
@@ -1145,7 +1158,7 @@ PYBIND11_MODULE(BlueEngine,m){
           py::arg("transparent")=false);
 
     //HUD: 2D images over the screen. Positions and sizes are in window pixels, (0,0) = top-left corner, y goes down (like mousePosXY)
-    py::class_<Hud,std::shared_ptr<Hud>>(m,"Hud")
+    py::class_<Hud>(m,"Hud")
         //Called with values they set them (hud.pos(10,20)), called without values they return the current ones (hud.pos())
         .def("pos",[](const Hud& h){ return std::make_tuple(h.data.pos[0],h.data.pos[1]); })
         .def("pos",[](Hud& h,double x,double y){ h.data.pos[0]=x; h.data.pos[1]=y; },py::arg("x"),py::arg("y"))

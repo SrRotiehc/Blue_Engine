@@ -25,7 +25,7 @@ V0.20 (宇宙ステーションのレベル7)
 (This is a experimental version with LOTS of resources missing)
 
 ```python
-import BlueEngine as be    # the python version of the .so must be the same as the one used, the .so also needs to be in the same folder as the project, it is recommended to not rename the .so
+import BlueEngine as be    # for V0.15, use the CPython 3.11 file or the shared abi3 file on Python 3.12–3.15
 ```
 ## Window and Loop
 
@@ -40,7 +40,7 @@ import BlueEngine as be    # the python version of the .so must be the same as t
 | `setFPS(fps=None)` | Limits the frame rate: a number = limit in frames per second, `0` = no limit, no value = the default (vsync, the monitor refresh rate). With a number or `0` the vsync is turned off. It can be called before or after `start()`. Text or `True`/`False` → `TypeError`, a negative number, `nan` or `inf` → `ValueError`. |
 | `gpuName()` → `str` | Name of the GPU that OpenGL is really using, for example `"NVIDIA GeForce RTX 3060/PCIe/SSE2"`. Something like `llvmpipe` means that the CPU is drawing instead of a graphics card. It needs `start()` first (`RuntimeError`). |
 | `setGPU(index=None)` `*` | Lists the GPUs of the computer and chooses the one that the engine uses: `setGPU()` uses the system default, `setGPU(n)` uses the GPU number `n`. It always returns the list of GPUs, so `print(setGPU())` shows them numbered, with the default and the chosen one marked. It must be called **before** `start()` (after it, only the listing works and a number gives `RuntimeError`). A number that is not a GPU → `ValueError`, not an integer (or `True`/`False`) → `TypeError`. Linux only for now (the GPUs are read from `/sys/bus/pci`; if none is found the list is empty and the system default is used). |
-| `ver()` `*` | Prints the version of the engine and of what it depends on (Python, pybind11, SDL2, OpenGL, numpy, Pillow and the C++ compiler used to build it). It works before `start()` too, but the OpenGL line only shows up after it (it needs the window). |
+| `ver()` `*` | Prints the version of the engine and of what it depends on (Python, nanobind on V0.15 / pybind11 on older versions, SDL2, OpenGL, numpy, Pillow and the C++ compiler used to build it). It works before `start()` too, but the OpenGL line only shows up after it (it needs the window). |
 
 ## Inputs
 
@@ -171,6 +171,8 @@ As in the camera and the models, with values it uses them, without it returns.
 ---
 
 ## Compile
+
+### Older versions: build a separate `.so` for each Python version
 To install and use the engine, you must compile it by hand following the tutorial bellow or simply download the .so with the corresponding version of your python and put it on the same folder of the project. For any problems trying to launch the engine, please check bellow.
 
 Dependencies (only for linux by now)
@@ -198,4 +200,55 @@ g++ -O2 -std=c++17 -shared -fPIC -fvisibility=hidden \
     BlueEngine.cpp -o BlueEngine$(python3.12 -c "import sysconfig;print(sysconfig.get_config_var('EXT_SUFFIX'))") \
     $(pkg-config --libs sdl2) -lGL
 ```
+
+
+### V0.15 (Erl King): one shared `.so` for Python 3.12–3.15
+
+The current V0.15 version can also build one `abi3` extension that works on standard GIL-enabled CPython 3.12, 3.13, 3.14 and 3.15. Python 3.11 continues to use its own version-specific file. This does not target free-threaded Python builds.
+
+Install the build dependencies (CMake 3.26 or newer is required):
+
+(Debian/Ubuntu): `sudo apt install build-essential cmake pkg-config libsdl2-dev libgl-dev python3.11-dev python3.12-dev`
+
+(Fedora): `sudo dnf install gcc-c++ cmake pkgconf-pkg-config SDL2-devel mesa-libGL-devel python3.11-devel python3.12-devel`
+
+(Arch): `sudo pacman -S base-devel cmake pkgconf sdl2 mesa python`
+
+(openSUSE): `sudo zypper install gcc-c++ cmake pkg-config SDL2-devel Mesa-libGL-devel python311-devel python312-devel`
+
+Install nanobind 3.x in the Python 3.12 environment used by the build:
+
+```bash
+python3.12 -m pip install --upgrade "nanobind>=3.0"
+```
+
+NumPy and Pillow are runtime dependencies. Install them for each Python environment in which you will run BlueEngine:
+
+```bash
+python3.11 -m pip install numpy pillow
+python3.12 -m pip install numpy pillow
+python3.13 -m pip install numpy pillow
+python3.14 -m pip install numpy pillow
+python3.15 -m pip install numpy pillow
+```
+
+From the repository root, run the builder located inside V0.15:
+
+```bash
+bash "V0.15 (Erl King)/Build.sh"
+```
+
+It creates these two files in `V0.15 (Erl King)/Compilations`:
+
+- `BlueEngine.cpython-311-x86_64-linux-gnu.so` — for CPython 3.11.
+- `BlueEngine.abi3.so` — one shared extension for CPython 3.12–3.15.
+
+The script also checks the import on each installed Python interpreter from 3.12 to 3.15. To use non-default executable names:
+
+```bash
+bash "V0.15 (Erl King)/Build.sh" /path/to/python3.11 /path/to/python3.12
+```
+
+The existing instructions above remain the method for older BlueEngine versions that still use pybind11 and version-specific `.so` files.
+
 (Changes may happen on the future)
