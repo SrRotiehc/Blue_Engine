@@ -208,7 +208,7 @@ python3.15 -m pip install numpy pillow
 From the repository root, run:
 
 ```bash
-./Build.sh
+bash Build.sh
 ```
 
 The script expects `python3.11` and `python3.12` to be available. To use different executable names:
