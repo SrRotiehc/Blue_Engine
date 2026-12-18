@@ -62,7 +62,7 @@ const char* PY_LOAD_TEXTURE="load_texture";
 void loadEmbeddedMain(py::module_ raw){
     py::module_ sys=py::module_::import_("sys");
     py::module_ builtins=py::module_::import_("builtins");
-    py::module_ mod=py::module_::import_("types").attr("ModuleType")("_BlueEngine_loader");
+    py::object mod=py::module_::import_("types").attr("ModuleType")("_BlueEngine_loader");
     py::dict ns=mod.attr("__dict__");
     ns["_raw"]=raw;
 
@@ -80,7 +80,7 @@ void loadEmbeddedMain(py::module_ raw){
 //The embedded main.py (loadModel uses its load_obj and load_texture)
 py::module_ loaderModule(){
     py::dict modules=py::module_::import_("sys").attr("modules");
-    return modules["_BlueEngine_loader"].cast<py::module_>();
+    return py::cast<py::module_>(modules["_BlueEngine_loader"]);
 }
 
 //---------------- How a model reaches the screen (GPU pipeline) ----------------
@@ -206,7 +206,7 @@ double checkAngle(double degrees,const std::string& what){
     if (!std::isfinite(degrees) || degrees<0.0 || degrees>360.0){
         std::ostringstream msg;
         msg<<what<<" must be a number from 0 to 360 degrees (got "<<degrees<<"). For a negative angle use 360 - x, or x % 360";
-        throw py::value_error(msg.str());
+        throw py::value_error(msg.str().c_str());
     }
     return degrees>=360.0?0.0:degrees; //360 is the same as 0
 }
@@ -216,7 +216,7 @@ double checkTurn(double degrees,const std::string& what){
     if (!std::isfinite(degrees)){
         std::ostringstream msg;
         msg<<what<<" must be a finite number (got "<<degrees<<")";
-        throw py::value_error(msg.str());
+        throw py::value_error(msg.str().c_str());
     }
     return degrees;
 }
@@ -453,14 +453,14 @@ Mesh g_hudQuad; //the square that every HUD is drawn with: 4 vertices and 2 tria
 bool loadModel(const std::string& path,Model_set&m){
     try{
         py::module_ loader=loaderModule();
-        py::tuple res=loader.attr(PY_LOAD_OBJ)(path);
+        auto res=py::cast<py::tuple>(loader.attr(PY_LOAD_OBJ)(path));
 
         //res = (vertex_data, indices, has_uv)
         //  vertex_data: float32, VERTEX_FLOATS per vertex (x,y,z,u,v)    -> VBO
         //  indices:     uint32, 3 per triangle (main.py already split the faces) -> EBO
-        auto vdata=res[0].cast<FloatDataArray>();
-        auto idx=res[1].cast<IndexDataArray>();
-        bool hasUV=res[2].cast<bool>();
+        auto vdata=py::cast<FloatDataArray>(res[0]);
+        auto idx=py::cast<IndexDataArray>(res[1]);
+        bool hasUV=py::cast<bool>(res[2]);
 
         const size_t vertexFloats=vdata.shape(0);
         const size_t indexCount=idx.shape(0);
@@ -501,7 +501,7 @@ bool loadModel(const std::string& path,Model_set&m){
 bool loadTextureInto(const std::string& path,GLuint& texture,int& texW,int& texH,GLint wrap){
     try{
         py::module_ loader=loaderModule();
-        auto img=loader.attr(PY_LOAD_TEXTURE)(path).cast<RGBAImageArray>();
+        auto img=py::cast<RGBAImageArray>(loader.attr(PY_LOAD_TEXTURE)(path));
         int h=(int)img.shape(0);
         int w=(int)img.shape(1);
         texW=w; texH=h;
@@ -727,10 +727,10 @@ void forgetReleasedHuds(){ forgetReleased(g_huds,g_hudsPruneAt); }
 //Scale from python: one number (all directions) or three numbers (x,y,z)
 void setScaleFrom(Model_set& d,const py::object& o){
     if (py::isinstance<py::sequence>(o)){
-        auto v=o.cast<std::array<float,3>>();
+        auto v=py::cast<std::array<float,3>>(o);
         for (int i=0; i<3; i++) d.scale[i]=scaleFactor(v[i]);
     }else{
-        float s=scaleFactor(o.cast<float>());
+        float s=scaleFactor(py::cast<float>(o));
         d.scale[0]=s; d.scale[1]=s; d.scale[2]=s;
     }
 }
@@ -955,7 +955,7 @@ void engineSetFPS(const py::object& fps){
     }else{
         if (py::isinstance<py::bool_>(fps) || !PyNumber_Check(fps.ptr()))
             throw py::type_error("setFPS needs a number (frames per second), 0 for no limit, or no value for the default (vsync)");
-        double value=fps.cast<double>();
+        double value=py::cast<double>(fps);
         if (!std::isfinite(value) || value<0.0)
             throw py::value_error("setFPS needs a number >= 0 (0 = no limit)");
         g_targetFps=value;
@@ -1073,7 +1073,7 @@ NB_MODULE(BlueEngine,m){
     m.def("windowColor",&engineWindowColor,py::arg("color")=std::make_tuple(0.0,0.0,0.0),
           "windowColor((r,g,b)): color of the window background (0-255); the screen is cleared with it automatically");
     m.def("_flip",&engineFlip);
-    m.def("setFPS",&engineSetFPS,py::arg("fps")=py::none(),
+    m.def("setFPS",&engineSetFPS,py::arg("fps").none()=py::none(),
           "setFPS(fps): limit in frames per second; 0 = no limit; no value = the default (vsync, the monitor refresh rate)");
     m.def("gpuName",&engineGpuName,"Name of the GPU that is really drawing (after start)");
     m.def("_versions",&engineVersions); //raw data for ver() in main.py
@@ -1112,7 +1112,7 @@ NB_MODULE(BlueEngine,m){
                  if (!(degrees>0.0 && degrees<180.0)){
                      std::ostringstream msg;
                      msg<<"fov must be a number greater than 0 and less than 180 degrees (got "<<degrees<<")";
-                     throw py::value_error(msg.str());
+                     throw py::value_error(msg.str().c_str());
                  }
                  c.fov=(float)degrees; c.dirty=true; },py::arg("degrees"))
         //Turns the camera by these amounts (they are not angles but how much to turn, so they can be negative and any size;

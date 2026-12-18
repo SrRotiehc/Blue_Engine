@@ -1,127 +1,67 @@
-name: Build and test V0.15 binary modules
-
+name: Verify BlueEngine V0.15 binaries
 on:
   push:
-    branches:
-      - test-v015-binaries
-
+    branches: [test-v015-binaries]
 permissions:
   contents: read
-
 jobs:
   build:
-    name: Build CPython 3.11 and abi3 modules
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: V0.15 (Erl King)
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: |
             3.11
+            3.13
+            3.14
+            3.15
             3.12
-
-      - name: Install system libraries
+      - name: Install SDL2, Mesa and Python dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake pkg-config libsdl2-dev libgl-dev
-          cmake --version
-
-      - name: Install Python build/runtime dependencies
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsdl2-dev libgl-dev libgl1-mesa-dri libglx-mesa0 xvfb xauth
+          python3.12 -m pip install nanobind==3.1.0
+          for v in 3.11 3.12 3.13 3.14 3.15; do
+            python$v -m pip install --only-binary=:all: numpy pillow
+          done
+      - name: Build from source without any previous binaries
         run: |
-          python3.12 -m pip install --upgrade pip
-          python3.12 -m pip install "nanobind>=3.0"
-          python3.11 -m pip install numpy pillow
-          python3.12 -m pip install numpy pillow
-
-      - name: Compile both targets
-        run: |
-          rm -f "V0.15 (Erl King)"/Compilations/BlueEngine*.so
-          cd "V0.15 (Erl King)"
+          rm -f Compilations/BlueEngine*.so
           bash Build.sh
-
-      - name: Verify output files
-        run: |
-          set -euo pipefail
-          ls -lh "V0.15 (Erl King)/Compilations"/BlueEngine*.so
-          test -f "V0.15 (Erl King)/Compilations/BlueEngine.cpython-311-x86_64-linux-gnu.so"
-          test -f "V0.15 (Erl King)/Compilations/BlueEngine.abi3.so"
-          readelf -Ws "V0.15 (Erl King)/Compilations/BlueEngine.abi3.so" | grep -E 'PyInit_BlueEngine' >/dev/null
-          file "V0.15 (Erl King)/Compilations"/BlueEngine*.so
-
-      - name: Smoke-test Python 3.11 binary
+          grep 'Py_LIMITED_API' .build/python-3.12/CMakeFiles/BlueEngine.dir/flags.make
+          cd Compilations
+          test "$(find . -name '*.so' | wc -l)" -eq 2
+          file *.so
+          for f in *.so; do
+            readelf -d "$f" | grep NEEDED
+            if readelf -d "$f" | grep -i libpython; then exit 1; fi
+            nm -D --defined-only "$f" | grep PyInit_BlueEngine
+            readelf --version-info "$f" | grep -oE '(GLIBC|GLIBCXX)_[0-9.]+' | sort -Vu | tail -10
+          done
+          sha256sum *.so | tee SHA256SUMS
+      - name: Verify imports and rendered model and HUD pixels on all five interpreters
         env:
-          PYTHONPATH: V0.15 (Erl King)/Compilations
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_VIDEODRIVER: x11
         run: |
-          python3.11 - <<'PY'
-          import BlueEngine
-          assert BlueEngine.__file__.endswith("cpython-311-x86_64-linux-gnu.so"), BlueEngine.__file__
-          assert callable(BlueEngine.start)
-          assert callable(BlueEngine.ver)
-          assert hasattr(BlueEngine, "camera")
-          BlueEngine.ver()
-          print("CPYTHON311_IMPORT_OK", BlueEngine.__file__)
-          PY
-
-      - name: Smoke-test abi3 binary on Python 3.12
-        env:
-          PYTHONPATH: V0.15 (Erl King)/Compilations
-        run: |
-          python3.12 - <<'PY'
-          import BlueEngine
-          assert BlueEngine.__file__.endswith("BlueEngine.abi3.so"), BlueEngine.__file__
-          assert callable(BlueEngine.start)
-          assert callable(BlueEngine.ver)
-          assert hasattr(BlueEngine, "camera")
-          BlueEngine.ver()
-          print("ABI3_IMPORT_OK", BlueEngine.__file__)
-          PY
-
+          cd Compilations
+          for v in 3.11 3.12 3.13 3.14 3.15; do
+            xvfb-run -a python$v -u -X faulthandler - < ../smoke.py
+          done
+          sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: BlueEngine-V0.15-Linux-x86_64
           path: |
-            V0.15 (Erl King)/Compilations/BlueEngine.cpython-311-x86_64-linux-gnu.so
-            V0.15 (Erl King)/Compilations/BlueEngine.abi3.so
+            V0.15 (Erl King)/Compilations/BlueEngine*.so
+            V0.15 (Erl King)/Compilations/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
-
-  abi3-compatibility:
-    name: Test abi3 on Python ${{ matrix.python }}
-    needs: build
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.12", "3.13", "3.14", "3.15"]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python }}
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: BlueEngine-V0.15-Linux-x86_64
-          path: V0.15 (Erl King)/Compilations
-
-      - name: Install runtime dependencies
-        run: python -m pip install numpy pillow
-
-      - name: Confirm abi3 module import
-        env:
-          PYTHONPATH: V0.15 (Erl King)/Compilations
-        run: |
-          python - <<'PY'
-          import pathlib
-          import sys
-          import BlueEngine
-          module = pathlib.Path(BlueEngine.__file__).name
-          assert module == "BlueEngine.abi3.so", module
-          assert callable(BlueEngine.start)
-          assert callable(BlueEngine.ver)
-          assert hasattr(BlueEngine, "camera")
-          BlueEngine.ver()
-          print("ABI3_IMPORT_OK", sys.version.split()[0], BlueEngine.__file__)
-          PY
