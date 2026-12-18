@@ -30,13 +30,31 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsdl2-dev libgl-dev zlib1g-dev libturbojpeg0-dev libgl1-mesa-dri libglx-mesa0 xvfb xauth
+          sudo apt-get install -y --no-install-recommends libsdl2-dev libgl-dev zlib1g-dev nasm libturbojpeg0-dev libgl1-mesa-dri libglx-mesa0 xvfb xauth
           python3.12 -m pip install nanobind==3.1.0
       - name: Check native asset readers with sanitizers
         run: |
           c++ -std=c++17 -O1 -Wall -Wextra -g -fsanitize=address,undefined -fno-omit-frame-pointer \
             tests/assets.cpp src/{Image,Jpeg,Png,Obj}.cpp -lz -lturbojpeg -o "$RUNNER_TEMP/assets"
           UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/assets" "$RUNNER_TEMP"
+      - name: Check out libjpeg-turbo 3.2.2
+        uses: actions/checkout@v6
+        with:
+          repository: libjpeg-turbo/libjpeg-turbo
+          ref: 1c00544ba99ec151c3f4aa3c93c099f9079950cc
+          path: .ci-jpeg
+          persist-credentials: false
+      - name: Build a position-independent JPEG archive for the extensions
+        run: |
+          cmake -S ../.ci-jpeg -B "$RUNNER_TEMP/jpeg" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DENABLE_SHARED=OFF -DENABLE_STATIC=ON \
+            -DWITH_TOOLS=OFF -DWITH_TESTS=OFF -DWITH_SYSTEM_ZLIB=ON
+          cmake --build "$RUNNER_TEMP/jpeg" --target turbojpeg-static --parallel 4
+          mkdir -p "$RUNNER_TEMP/codec/lib" "$RUNNER_TEMP/codec/include"
+          cp "$RUNNER_TEMP/jpeg/libturbojpeg.a" "$RUNNER_TEMP/codec/lib/"
+          cp ../.ci-jpeg/src/turbojpeg.h "$RUNNER_TEMP/codec/include/"
+          echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/codec" >> "$GITHUB_ENV"
+          echo "BLUEENGINE_STATIC_JPEG=ON" >> "$GITHUB_ENV"
       - name: Build CPython 3.11 and 3.12 stable ABI modules
         run: |
           bash Build.sh
@@ -54,7 +72,7 @@ jobs:
           SDL_VIDEODRIVER: x11
         run: |
           for v in 3.11 3.12 3.13 3.14 3.15; do
-            xvfb-run -a python$v -I -S -u -X faulthandler smoke.py
+            xvfb-run -a python$v -I -S -u -X faulthandler smoke.py --events
           done
           cd Compilations
           sha256sum -c SHA256SUMS

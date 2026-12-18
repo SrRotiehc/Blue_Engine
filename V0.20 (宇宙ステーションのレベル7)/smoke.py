@@ -1,13 +1,12 @@
 """Exercise BlueEngine's two Linux binaries in a real SDL/OpenGL context."""
+import base64
 import ctypes
 import hashlib
+import struct
 import sys
 import tempfile
-from pathlib import Path
-
-import base64
-import struct
 import zlib
+from pathlib import Path
 
 
 def chunk(tag, data):
@@ -83,6 +82,75 @@ def pixel(x, y):
     return tuple(rgba[:3])
 
 
+def check_loaders(be, root):
+    # A padded BGR scanline and an RLE TGA run exercise both other decoders.
+    bmp = root / "sample.bmp"
+    bmp.write_bytes(b"BM" + struct.pack("<IHHI", 58, 0, 0, 54)
+                    + struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
+                    + bytes([32, 64, 240, 0]))
+    tga = root / "sample.tga"
+    tga.write_bytes(bytes([0, 0, 10]) + bytes(9) + struct.pack("<HHBB", 2, 1, 32, 40)
+                    + bytes([129, 32, 64, 240, 255]))
+    for filename, size in [(bmp, (1, 1)), (tga, (2, 1))]:
+        icon = be.loadHud(str(filename))
+        assert tuple(icon.imageSize()) == size
+        icon.render(pos=(40, 4), size=(8, 8))
+        assert pixel(44, 112) == (240, 64, 32)
+        icon.unload()
+    bad = root / "bad"
+    for data in (b"not an image", png()[:-6], JPEG[:24], tga.read_bytes()[:-1], bmp.read_bytes()[:-3]):
+        bad.write_bytes(data)
+        try:
+            be.loadHud(str(bad))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Incomplete image accepted")
+    bad.write_text("v 0 0 0\nf 1 0 1\n")
+    try:
+        be.loadModel(obj=str(bad))
+    except RuntimeError as err:
+        assert "line 2" in str(err)
+    else:
+        raise AssertionError("Invalid model accepted")
+    print("LOADERS_OK")
+
+
+def check_events(be):
+    sdl = ctypes.CDLL("libSDL2-2.0.so.0")
+    sdl.SDL_PushEvent.argtypes = [ctypes.c_void_p]
+    sdl.SDL_PushEvent.restype = ctypes.c_int
+
+    def push(kind, offset=0, *values):
+        event = ctypes.create_string_buffer(56)  # size of SDL_Event on Linux x86_64
+        struct.pack_into("=I", event, 0, kind)
+        if values:
+            struct.pack_into("=" + "i" * len(values), event, offset, *values)
+        assert sdl.SDL_PushEvent(event) == 1
+
+    be.flip()
+    # KEYDOWN uses state/repeat at offsets 12/13 and scancode at 16.
+    push(0x300, 12, 1, be._scancode("w"))
+    push(0x300, 12, 257, be._scancode("r"))  # repeated key
+    push(0x401, 16, 3)  # right mouse button
+    push(0x403, 16, 2, -4, 0)
+    push(0x403, 16, 1, -1, 1)  # flipped wheel
+    push(0x400, 28, 4, -5)
+    push(0x400, 28, 3, 6)
+    be.flip()
+    assert be.keyPressed(key="w") and not be.keyPressed("r")
+    assert be.mouseBTPressed("Right Button") and be.mouseBTPressed(3)
+    assert be.mouseScroll() == (1, -3), be.mouseScroll()
+    assert be.mousePos() == (7, 1), be.mousePos()
+    be.flip()
+    assert not be.keyPressed("w") and not be.mouseBTPressed(3)
+    assert be.mouseScroll() == be.mousePos() == (0, 0)
+    push(0x100)  # SDL_QUIT
+    be.flip()
+    assert not be.running()
+    print("INPUT_OK")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     obj = Path(tmp) / "triangle.obj"
     obj.write_text("v -1 -1 0\nv 1 -1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0.5 1\nf 1/1 2/2 3/3\n")
@@ -116,6 +184,7 @@ with tempfile.TemporaryDirectory() as tmp:
         photo.render(pos=(24, 4))
         rgb = pixel(28, 112)
         assert all(abs(x-y) < 5 for x, y in zip(rgb, (240, 64, 32))), rgb
+        check_loaders(be, Path(tmp))
         be.flip()
         assert 0 <= be.deltaTime() <= 0.1
         hud.unload()
@@ -127,6 +196,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not be.running()
     be.start(80, 60, "Restart")
     assert be.running() and be.deltaTime() == 1 / 60
+    if "--events" in sys.argv:
+        check_events(be)
     be.quit()
     be.quit()
     assert "PIL" not in sys.modules and "numpy" not in sys.modules

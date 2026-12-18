@@ -33,12 +33,10 @@ find_package(Threads REQUIRED)
 
 find_package(ZLIB REQUIRED)
 find_path(TURBOJPEG_INCLUDE_DIR turbojpeg.h REQUIRED)
-# Prefer a self-contained JPEG decoder for the Linux binaries.
-option(BLUEENGINE_STATIC_JPEG "Link libturbojpeg.a into each extension" ON)
+# Distribution archives may lack PIC. Opt in only with a PIC build.
+option(BLUEENGINE_STATIC_JPEG "Link libturbojpeg.a into each extension" OFF)
 if(BLUEENGINE_STATIC_JPEG)
-    find_library(TURBOJPEG_ARCHIVE NAMES libturbojpeg.a)
-endif()
-if(BLUEENGINE_STATIC_JPEG AND TURBOJPEG_ARCHIVE)
+    find_library(TURBOJPEG_ARCHIVE NAMES libturbojpeg.a REQUIRED)
     set(JPEG_CODEC "${TURBOJPEG_ARCHIVE}")
 else()
     find_library(TURBOJPEG_LIBRARY NAMES turbojpeg REQUIRED)
@@ -56,8 +54,8 @@ target_compile_features(BlueEngine PRIVATE cxx_std_17)
 target_include_directories(BlueEngine PRIVATE "${TURBOJPEG_INCLUDE_DIR}")
 target_link_options(BlueEngine PRIVATE "LINKER:--exclude-libs,libturbojpeg.a")
 target_link_libraries(BlueEngine PRIVATE
-    ZLIB::ZLIB
     "${JPEG_CODEC}"
+    ZLIB::ZLIB
     PkgConfig::SDL2
     OpenGL::GL
     Threads::Threads

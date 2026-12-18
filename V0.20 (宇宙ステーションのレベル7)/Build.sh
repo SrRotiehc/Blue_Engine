@@ -71,7 +71,7 @@ build_target() {
     echo "[configure] CPython $target using $python"
     cmake -S "$ENGINE_DIR" -B "$build_dir" \
         -DCMAKE_BUILD_TYPE=Release \
-        -DBLUEENGINE_STATIC_JPEG="${BLUEENGINE_STATIC_JPEG:-ON}" \
+        -DBLUEENGINE_STATIC_JPEG="${BLUEENGINE_STATIC_JPEG:-OFF}" \
         -DCMAKE_CXX_COMPILER="${CXX:-c++}" \
         -DPython_EXECUTABLE="$python_path" \
         -Dnanobind_DIR="$NB_CMAKE_DIR" \
