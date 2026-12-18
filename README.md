@@ -179,15 +179,15 @@ The current `V0.15 (Erl King)` release provides two Linux x86-64 extension build
 
 The shared build uses Python's Stable ABI with nanobind. It is compiled against the Python 3.12 Limited API floor, so newer CPython versions can load the same `.so`. Python 3.11 remains a separate build because nanobind's linked Stable ABI mode starts at Python 3.12.
 
-Dependencies (Linux):
+CMake 3.26 or newer is required for the Python Stable ABI target.\n\nDependencies (Linux):
 
-(Debian/Ubuntu): `sudo apt install build-essential cmake pkg-config libsdl2-dev libgl-dev python3.11-dev python3.12-dev`
+(Debian/Ubuntu): `sudo apt install build-essential cmake (3.26+) pkg-config libsdl2-dev libgl-dev python3.11-dev python3.12-dev`
 
-(Fedora): `sudo dnf install gcc-c++ cmake pkgconf-pkg-config SDL2-devel mesa-libGL-devel python3.11-devel python3.12-devel`
+(Fedora): `sudo dnf install gcc-c++ cmake (3.26+) pkgconf-pkg-config SDL2-devel mesa-libGL-devel python3.11-devel python3.12-devel`
 
-(Arch): `sudo pacman -S base-devel cmake pkgconf sdl2 mesa python`
+(Arch): `sudo pacman -S base-devel cmake (3.26+) pkgconf sdl2 mesa python`
 
-(openSUSE): `sudo zypper install gcc-c++ cmake pkg-config SDL2-devel Mesa-libGL-devel python311-devel python312-devel`
+(openSUSE): `sudo zypper install gcc-c++ cmake (3.26+) pkg-config SDL2-devel Mesa-libGL-devel python311-devel python312-devel`
 
 Install nanobind 3.x for the Python 3.12 interpreter used to configure CMake:
 
