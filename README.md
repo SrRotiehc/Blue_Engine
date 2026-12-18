@@ -1,4 +1,4 @@
-# TheRottenEngine (TRE), a simple 3D Python Engine (README OUTDATED).
+# TRE, a simple 3D Python Engine (README OUTDATED).
 <table align="right">
   <tr>
     <td>
@@ -7,7 +7,7 @@
   </tr>
   <tr>
     <td align="center">
-      (Art by betrayedreaper)
+      (TheRottenEngine)
     </td>
   </tr>
 </table>
