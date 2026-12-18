@@ -292,6 +292,31 @@ def check_lighting(tmp):
             assert gl.glGetError()==0
         be.setResolution()
         assert be.resolution()==(160,120)
+        # Sunlight bouncing off a red wall adds red to the floor, regardless
+        # of submission order. Use the same light settings for both frames.
+        floor = be.loadModel("cube",pos=(0,-0.6,0),scale=(20,0.2,20),color=(200,200,200))
+        red = be.loadModel("cube",color=(210,22,8))
+        be.camera.pos(0,2,4)
+        be.camera.pitch(25)
+        def reflected(gain, reverse=False):
+            settings.write_text(f"indirect = {gain}\nshadow_size=512\nshadow_distance=8\nsun_direction=-1 1 1\n")
+            be.loadLighting(str(settings))
+            for model in ((red,floor) if reverse else (floor,red)):
+                model.render()
+            be.renderScene()
+            frame = (ctypes.c_ubyte*(160*120*4))()
+            gl.glReadPixels(0,0,160,120,0x1908,0x1401,frame)
+            assert gl.glGetError()==0
+            be.flip()
+            return bytes(frame)
+        direct = reflected(0)
+        bounced = reflected(1)
+        assert bounced == reflected(1,True)
+        delta = [b-a for a,b in zip(direct[::4],bounced[::4])]
+        assert max(delta)>3 and sum(d>1 for d in delta)>10
+        print("BOUNCE_OK", sys.version.split()[0], max(delta))
+        be.camera.pos(0,0,5)
+        be.camera.pitch(0)
         print("LIGHTING_OK", sys.version.split()[0], default, lit, shadow, mapped)
     finally:
         be.quit()

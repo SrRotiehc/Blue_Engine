@@ -67,6 +67,11 @@ int main(int argc, char** argv) {
         writeFile(path, base + face);
         rejects([&] { blue::loadObj(path); });
     }
+    writeFile(path, base + "vn 0 0 1\nvn 1 0 0\nf 1//1 2//1 3//1\nf 1//-1 2//2 3//2\n");
+    mesh = blue::loadObj(path);
+    assert(mesh.normals.size()==6 && mesh.normals[0][2]==1 && mesh.normals[3][0]==1);
+    writeFile(path, base + "vn 0 0 1\nf 1//1 2//1 3//2\n");
+    rejects([&] { blue::loadObj(path); });
     blue::Image edges;
     edges.allocate(6, 1, 32);
     edges.rgba = {210,30,0,255, 0,0,0,0, 0,0,120,85, 0,0,0,0, 0,0,0,0, 1,2,3,0};

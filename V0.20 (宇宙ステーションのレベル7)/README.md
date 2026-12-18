@@ -30,6 +30,64 @@ finally:
     be.quit()
 ```
 
+## Raster lighting and shadows
+
+3D lighting is enabled by default. The built-in GLSL 330 shaders use a directional sun, sky and ground ambient light, Blinn-Phong highlights, filtered shadow mapping and an approximate single bounce of diffuse light. The first raster pass stores depth, surface orientation and reflected color as seen from the sun. The camera pass uses this reflective shadow map to estimate nearby color bleed. No rays, path tracing, temporal reconstruction or frame generation are used.
+
+Run [lighting_demo.py](lighting_demo.py) from this directory with the matching extension next to it. Press L to compare lighting with flat colors, R to reload [lighting.txt](lighting.txt), F11 for fullscreen and Escape to quit.
+
+```python
+import BlueEngine as be
+
+be.start(1280, 720, "Lighting", resizable=False)
+try:
+    be.setResolution(960, 540)
+    be.camera.pos(0, 2, 5)
+    be.camera.pitch(18)
+    floor = be.loadModel("cube", pos=(0, -0.6, 0), scale=(12, 0.2, 12))
+    box = be.loadModel("cube", color=(220, 115, 55))
+    while be.running():
+        if be.keyPressed("escape"):
+            break
+        box.rotate(y=30 * be.deltaTime())
+        floor.render()
+        box.render()
+        be.flip()
+finally:
+    be.quit()
+```
+
+Submit all 3D objects before drawing the HUD. The first HUD draw or `flip()` completes the 3D passes. Calls to `render()` capture transforms and keep their assets alive for that view. Changing cameras or calling `renderScene()` explicitly ends the current batch. Use `renderScene()` before reading the OpenGL framebuffer. Shadows are shared within each batch. The HUD always uses its own unlit shader.
+
+### Edit lighting.txt
+
+At startup the engine reads `lighting.txt` from the current working directory if present. The embedded defaults match the supplied file. Use `be.loadLighting()` to reload it or `be.loadLighting("levels/night.txt")` to load another preset. Missing keys take their built-in defaults. An invalid setting raises ValueError with its line number and leaves the previous preset active. Use `be.setLighting(False)` for the original unlit colors or `be.setLighting(True)` to enable the current lighting preset.
+
+| Settings | Meaning |
+| --- | --- |
+| `enabled`, `shadows`, `normal_maps` | Independent true/false switches. |
+| `sun_direction`, `sun_color`, `sun_intensity` | Nonzero world vector **toward** the sun, RGB and strength from 0 to 32. Y points up. |
+| `sky_color`, `ground_color`, `ambient` | Hemisphere colors and ambient intensity from 0 to 8. Colors use three space-separated values from 0 to 255. |
+| `indirect`, `bounce_radius` | Bounce strength from 0 to 4 and search radius from 0.01 to 100 world units. Set `indirect = 0` to skip the gather. This approximation only sees surfaces visible from the light and can leak color through thin geometry. |
+| `specular`, `shininess`, `exposure` | Highlight strength from 0 to 8, exponent from 1 to 512, brightness multiplier from 0 to 16. |
+| `normal_strength` | Tangent-space XY multiplier from 0 to 8. |
+| `shadow_size`, `shadow_distance` | Map width in texels, a power of two from 128 to 4096, and half-width of camera-centered coverage from 0.1 to 5000 world units. Shadows fade near the boundary. |
+| `shadow_filter`, `shadow_bias`, `shadow_strength` | PCF radius 0, 1 or 2, depth bias from 0 to 16 and direct-light attenuation from 0 to 1. |
+
+For a lower GPU cost start with `shadow_size = 1024`, `shadow_filter = 1` and `indirect = 0`. Setting both `shadows = false` and `indirect = 0` skips the light pass.
+
+### Normals and materials
+
+Use `be.loadModel("cube", texture="wall.png", normalMap="wall_normal.png")` for an RGB tangent-space normal map (+Y, OpenGL convention). The engine builds a tangent frame from UV derivatives. Supply valid UVs. The native OBJ loader supports independent `vn` indices, including negative indices, and MTL `norm` or `map_Kn` entries. Assimp materials use the normals slot on the same UV channel as the base color. An explicit base texture overrides imported material maps. Supply `normalMap=` as well if needed. Models without vertex normals use flat face normals. Rounded built-ins have smooth normals. Node transforms and nonuniform model scaling use inverse-transpose normal transforms.
+
+`lit=False`, `castShadow=False` and `receiveShadow=False` are independent options on `loadModel`. Change them later with `model.lighting(on)`, `model.castShadow(on)` and `model.receiveShadow(on)`. With `transparent=True`, texels with alpha at or below 0.5 do not enter the light pass. Use `castShadow=False` to exclude a whole model from the reflective shadow map.
+
+## Internal resolution
+
+Use `be.setResolution(1280, 720)` after startup and before drawing a frame. This sets the pixel grid for the 3D camera, HUD and `mousePosXY()`. `be.resolution()` reads it. The setting persists across windowed, fullscreen, borderless and exclusive transitions. The image is fitted to the drawable with a linear framebuffer copy and black bars where needed. Mouse coordinates in the bars are outside the HUD. `be.setResolution()` restores automatic matching to the drawable.
+
+The operating system window size is independent. Use `be.windowSize(1280, 720)` to resize the actual window or `be.windowMode("exclusive", 1920, 1080, 144)` to request a supported display mode. For example, a game can render at 1280 by 720 in a 1920 by 1080 fullscreen desktop without switching monitor modes.
+
 ## Window controls
 
 `resizable` controls manual resizing only. F11, Alt+Enter and `toggleFullscreen()` work with fixed and resizable windows. They return to the saved window position, size and borders, then reuse the last fullscreen mode. The initial shortcut selects desktop fullscreen.
@@ -133,7 +191,7 @@ Every shape has UV coordinates. For example, `be.loadModel("cube", texture="bric
 | `line` | 128 × 2, or a segment between two points |
 | `polygon` | Bounding box of three required points |
 
-Coordinates are in screen pixels from the top left, with Y increasing downward. Create the shapes once after `be.start()`. Draw them after the 3D models and before `be.flip()`.
+Coordinates are in render pixels from the top left, with Y increasing downward. Create the shapes once after `be.start()`. Draw them after the 3D models and before `be.flip()`.
 
 ```python
 marker = be.loadHud("polygon", points=[(40, 100), (150, 50), (110, 140)], color=(46, 207, 172))
@@ -206,7 +264,7 @@ Each call returns one model or HUD. Draw it with `.render()`. The model's positi
 | FBX / COLLADA (.dae) / 3DS | Static triangle geometry with node transforms and diffuse images when the importer provides them. |
 | PLY / STL | Triangle geometry. PLY can supply UVs for an explicit texture. STL has no standard UV channel. |
 
-Assimp imports the non-OBJ formats. The engine uses positions, texture coordinates and triangle indices. It bakes each node's transform into the imported vertices. Normals, lighting, skeletal animation, vertex colors, normal maps and other PBR channels are outside this build. Export plain meshes without Draco compression. If an asset appears too large or small, set the model's `scale` to match its units.
+Assimp imports the non-OBJ formats. The engine uses positions, texture coordinates and triangle indices. It bakes each node's transform into the imported vertices. Skeletal animation, vertex colors and additional PBR material channels are outside this build. Export plain meshes without Draco compression. If an asset appears too large or small, set the model's `scale` to match its units.
 
 ### Texture selection
 

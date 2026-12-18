@@ -33,9 +33,9 @@ layout(location=1) out vec2 Facing;
 
 vec3 safeUnit(vec3 v) { return v*inversesqrt(max(dot(v,v),1e-20)); }
 
-vec3 surfaceNormal() {
+vec3 surfaceNormal(out vec3 face) {
     vec3 dx=dFdx(vP), dy=dFdy(vP);
-    vec3 face=safeUnit(cross(dx,dy));
+    face=safeUnit(cross(dx,dy));
     vec3 n=dot(vN,vN)>1e-16 ? normalize(vN) : face;
     if (dot(n,face)<0.0) n=-n;
     if (uUseNormal==0) return n;
@@ -54,11 +54,13 @@ vec3 surfaceNormal() {
 
 // Depth comparison with a separable tent filter. The bias follows texel
 // size in world space, so changing shadow distance does not change its units.
-float visibility(vec3 q,float cosine) {
+float visibility(vec3 q,vec3 face) {
     if (uStrength<=0.0) return 1.0;
     float size=float(textureSize(uDepth,0).x);
-    float z=q.z-uBias*(0.38+1.8*(1.0-cosine))/size;
-    if (uFilter==0) return 1.0-uStrength*float(z>texture(uDepth,q.xy).r);
+    // Project each PCF tap onto the geometric receiver plane. Comparing all
+    // taps to one depth would leave stripes on sloping or curved surfaces.
+    vec2 slope=0.5*face.xy/max(face.z,0.04);
+    float z=q.z-uBias*0.25/size;
     vec2 p=q.xy*size-0.5;
     vec2 center=floor(p+0.5);
     float sum=0.0, weight=0.0;
@@ -66,7 +68,8 @@ float visibility(vec3 q,float cosine) {
     for (int x=-uFilter; x<=uFilter; ++x) {
         vec2 xy=center+vec2(x,y);
         vec2 w=max(vec2(0),float(uFilter)+0.5-abs(xy-p));
-        sum+=w.x*w.y*float(z>texture(uDepth,(xy+0.5)/size).r);
+        float compare=z+dot(xy-p,slope)/size;
+        sum+=w.x*w.y*float(compare>texture(uDepth,(xy+0.5)/size).r);
         weight+=w.x*w.y;
     }
     return 1.0-uStrength*sum/max(weight,0.001);
@@ -85,6 +88,9 @@ vec3 bounce(vec3 q,vec3 n) {
         vec2 offset=axis*r*uBounce;
         vec2 uv=q.xy+offset/(2.0*uRadius);
         if (any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) continue;
+        float size=float(textureSize(uDepth,0).x);
+        uv=(floor(uv*size)+0.5)/size;
+        offset=(uv-q.xy)*(2.0*uRadius);
         float depth=texture(uDepth,uv).r;
         if (depth>=1.0) continue;
         vec3 delta=vec3(offset,(q.z-depth)*4.0*uRadius);
@@ -104,7 +110,8 @@ vec3 bounce(vec3 q,vec3 n) {
 void main(){
     vec4 color=vec4(uShade,uSurfaceAlpha);
     if (uUseTex!=0) color*=texture(uTex,vUV);
-    vec3 normal=uPass==0 ? vec3(0) : surfaceNormal();
+    vec3 face=vec3(0);
+    vec3 normal=uPass==0 ? vec3(0) : surfaceNormal(face);
     if (color.a<=uAlphaRange.x || color.a>uAlphaRange.y) discard;
     if (uPass==0) { FragColor=color; return; }
     vec3 n=mat3(uLightView)*normal;
@@ -120,7 +127,8 @@ void main(){
     float light=1.0;
     vec3 indirect=vec3(0);
     if (fade>0.0) {
-        if (n.z>0.0) light=mix(1.0,visibility(q,n.z),fade);
+        vec3 geometric=mat3(uLightView)*face;
+        if (n.z>0.0) light=mix(1.0,visibility(q,geometric),fade);
         indirect=bounce(q,n)*fade;
     }
     vec3 view=mat3(uLightView)*safeUnit(-vP);
