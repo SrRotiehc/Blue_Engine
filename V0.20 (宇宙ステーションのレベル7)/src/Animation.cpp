@@ -276,7 +276,9 @@ void Player::evaluate() {
         // Preserve the exact bind matrix (including shear) on untracked nodes.
         Matrix local=p.pos==node.rest.pos && p.rotation==node.rest.rotation && p.scale==node.rest.scale
             ? node.local : matrix(p);
-        local=local*matrix(offset[i]);
+        const auto& edit=offset[i];
+        if (edit.pos!=Vec{} || edit.rotation!=Quat{0,0,0,1} || edit.scale!=Vec{1,1,1})
+            local=local*matrix(edit);
         world[i]=i ? world[node.parent]*local : local;
     }
     dirty=false;
@@ -303,9 +305,17 @@ void Player::deform() {
     auto rigid=[&](std::size_t first,std::size_t length,const Matrix& m) {
         Palette transform{m,m.normalMatrix()};
         for (std::size_t v=first;v<first+length;++v) {
-            std::fill_n(output.vertices.data()+v*MeshData::stride,3,0.f);
-            output.normals[v]={};
-            if (weights.empty() || !weights[v]) vertex(v,transform,1);
+            auto* dst=output.vertices.data()+v*MeshData::stride;
+            if (!weights.empty() && weights[v]) {
+                std::fill_n(dst,3,0.f);
+                output.normals[v]={};
+            } else {
+                // Rigid vertices have exactly one transform. Avoid clearing
+                // and accumulating them through the weighted path.
+                Vec p=transform.point.transform(point(base,v));
+                std::copy(p.begin(),p.end(),dst);
+                output.normals[v]=base.normals.empty()?Vec{}:transform.normal.transform(base.normals[v]);
+            }
         }
     };
     if (rig.parts.empty()) rigid(0,count,world[0]);

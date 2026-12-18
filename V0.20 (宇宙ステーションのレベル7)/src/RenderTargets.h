@@ -15,8 +15,8 @@ struct RenderTarget {
         gl.BindFramebuffer(GL_FRAMEBUFFER,fbo);
         glViewport(0,0,width,height);
     }
-    void resize(int w,int h,bool light) {
-        if (width==w && height==h) return;
+    void resize(int w,int h,bool light,bool depthOnly=false) {
+        if (width==w && height==h && depthOnly==(color==0)) return;
         GLint limit=0,previous=0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&limit);
         if (w<=0 || h<=0 || w>limit || h>limit || std::int64_t(w)*h>67108864)
@@ -39,10 +39,15 @@ struct RenderTarget {
             gl.FramebufferTexture2D(GL_FRAMEBUFFER,target,GL_TEXTURE_2D,texture,0);
         };
         attach(next.depth,GL_DEPTH_ATTACHMENT,GL_DEPTH_COMPONENT24,GL_DEPTH_COMPONENT);
-        attach(next.color,GL_COLOR_ATTACHMENT0,GL_RGBA8,GL_RGBA);
-        if (light) attach(next.facing,GL_COLOR_ATTACHMENT1,GL_RG8,GL_RG);
-        GLenum attachments[]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1};
-        gl.DrawBuffers(light?2:1,attachments);
+        if (depthOnly) {
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+        } else {
+            attach(next.color,GL_COLOR_ATTACHMENT0,GL_RGBA8,GL_RGBA);
+            if (light) attach(next.facing,GL_COLOR_ATTACHMENT1,GL_RG8,GL_RG);
+            GLenum attachments[]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1};
+            gl.DrawBuffers(light?2:1,attachments);
+        }
         auto state=gl.CheckFramebufferStatus(GL_FRAMEBUFFER);
         gl.BindFramebuffer(GL_FRAMEBUFFER,GLuint(previous));
         if (!next.fbo || state!=GL_FRAMEBUFFER_COMPLETE || glGetError()!=GL_NO_ERROR) {
@@ -72,8 +77,10 @@ void presentScene() {
     if (w<1 || h<1) return;
     auto rect=presentation(w,h);
     gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
-    glClearColor(0,0,0,1);
-    glClear(GL_COLOR_BUFFER_BIT);
+    if (rect.w!=w || rect.h!=h) {
+        glClearColor(0,0,0,1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
     gl.BlitFramebuffer(0,0,w_x,w_y,rect.x,rect.y,rect.x+rect.w,rect.y+rect.h,GL_COLOR_BUFFER_BIT,GL_LINEAR);
     gl.BindFramebuffer(GL_FRAMEBUFFER,0);
 }

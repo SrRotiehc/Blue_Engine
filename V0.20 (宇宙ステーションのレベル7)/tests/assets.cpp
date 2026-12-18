@@ -77,6 +77,20 @@ int main(int argc, char** argv) {
     edges.rgba = {210,30,0,255, 0,0,0,0, 0,0,120,85, 0,0,0,0, 0,0,0,0, 1,2,3,0};
     edges.extendEdges();
     assert(edges.rgba == Bytes({210,30,0,255, 158,22,30,0, 0,0,120,85, 0,0,120,0, 0,0,120,0, 1,2,3,0}));
+    // Cross both row and 32-pixel mask boundaries. Only the first two
+    // rings may inherit RGB. The source alpha must stay intact.
+    for (int x : {0,1,30,31,32,33,63,64}) {
+        blue::Image ring;
+        ring.allocate(65,7,128);
+        ring.rgba[(3*65+x)*4]=79;
+        ring.rgba[(3*65+x)*4+3]=102;
+        ring.extendEdges();
+        for (int y=0;y<7;++y) for (int u=0;u<65;++u) {
+            int d=std::max(std::abs(y-3),std::abs(u-x));
+            assert(ring.rgba[(y*65+u)*4]==(d<=2 ? 79 : 0));
+            assert(ring.rgba[(y*65+u)*4+3]==(d==0 ? 102 : 0));
+        }
+    }
     auto palette = png(2,1,1,3,{0,64});
     writeFile(path, std::string(palette.begin(), palette.end()));
     auto texture = blue::loadImage(path, 8);

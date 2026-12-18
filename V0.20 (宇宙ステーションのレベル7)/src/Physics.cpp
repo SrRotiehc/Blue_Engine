@@ -39,6 +39,18 @@ double projection(const Shape& shape, Vec n) {
 bool boxes(const Shape& a,const Shape& b,Contact& c) {
     Vec delta=b.center-a.center;
     c.depth=INFINITY;
+    if (a.body->transform.rot==std::array<float,3>{} && b.body->transform.rot==std::array<float,3>{}) {
+        // With no rotations the 15 separating axes reduce to X, Y and Z.
+        for (int i=0;i<3;++i) {
+            double depth=a.half[i]+b.half[i]-std::abs(delta[i]);
+            if (depth < -eps) return false;
+            if (depth<c.depth) {
+                c={Vec{},depth};
+                c.normal[i]=delta[i]<0 ? -1 : 1;
+            }
+        }
+        return true;
+    }
     auto axis=[&](Vec n) {
         double len=length(n);
         if (len<1e-10) return true;
@@ -155,6 +167,20 @@ void Body::impulse(Vec v) {
 
 Shape::Shape(Body& b):body(&b),center(checked(b.transform.pos)),extent{} {
     auto& t=b.transform;
+    if (t.rot==std::array<float,3>{}) {
+        for (int i=0;i<3;++i) {
+            if (!(std::isfinite(t.scale[i]) && t.scale[i]>0))
+                throw std::invalid_argument("Invalid physics transform");
+            axis[i][i]=1;
+            center[i]+=b.local.center[i]*t.scale[i];
+            double size=b.local.size[i]*t.scale[i];
+            extent[i]=half[i]=size>0 ? size*.5 : .01;
+        }
+        if (b.sphere) extent.fill(*std::max_element(half.begin(),half.end()));
+        checked(center);
+        checked(extent);
+        return;
+    }
     constexpr double radians=3.14159265358979323846/180;
     double x=t.rot[0]*radians,y=t.rot[1]*radians,z=t.rot[2]*radians;
     double cx=std::cos(x),cy=std::cos(y),cz=std::cos(z);
@@ -181,11 +207,14 @@ bool Body::touches(Body& other) {
     return contact(Shape(*this),Shape(other),c);
 }
 void World::attach(Body& b) {
+    b.slot=bodies.size();
     bodies.push_back(&b);
 }
 void World::detach(Body& b) {
-    auto it=std::find(bodies.begin(),bodies.end(),&b);
-    if (it!=bodies.end()) { *it=bodies.back(); bodies.pop_back(); }
+    if (b.slot>=bodies.size() || bodies[b.slot]!=&b) return;
+    bodies[b.slot]=bodies.back();
+    bodies[b.slot]->slot=b.slot;
+    bodies.pop_back();
     shapes.clear();
     pairs.clear();
     if (bodies.empty()) time=0;
@@ -229,9 +258,11 @@ void World::tick(double dt) {
     for (int i=0;i<parts;++i) solve(dt/parts);
 }
 void World::solve(double dt) {
+    bool hasDynamic=false;
     for(auto& shape:shapes) {
         auto& b=*shape.body;
         if (b.type==Type::Static) continue;
+        hasDynamic|=b.inverseMass>0 && b.collision && !b.sensor;
         Vec delta{};
         if (b.type==Type::Dynamic)
             delta=(b.force*b.inverseMass+(b.gravity ? acceleration : Vec{}))*dt;
@@ -240,16 +271,25 @@ void World::solve(double dt) {
         b.transform.pos=checked(b.transform.pos+motion);
         shape.center=shape.center+motion;
     }
+    if (!hasDynamic || shapes.size()<2) return;
     auto left=[](const Shape& s){return s.center[0]-s.extent[0];};
     std::sort(shapes.begin(),shapes.end(),[&](const Shape& a,const Shape& b){return left(a)<left(b);});
+    // Skip static-static runs without changing the order of contact resolution.
+    nextDynamic.resize(shapes.size()+1);
+    nextDynamic.back()=shapes.size();
+    for (std::size_t i=shapes.size();i--;) {
+        const auto& b=*shapes[i].body;
+        nextDynamic[i]=b.inverseMass && b.collision && !b.sensor ? i : nextDynamic[i+1];
+    }
     pairs.clear();
     for (std::size_t i=0;i<shapes.size();++i) {
         auto& a=shapes[i];
         if (!a.body->collision || a.body->sensor) continue;
-        for (std::size_t j=i+1;j<shapes.size();++j) {
+        auto next=[&](std::size_t j) { return a.body->inverseMass ? j : nextDynamic[j]; };
+        for (std::size_t j=next(i+1);j<shapes.size();j=next(j+1)) {
             auto& b=shapes[j];
             if (left(b)>a.center[0]+a.extent[0]+eps) break;
-            if (!b.body->collision || b.body->sensor || !(a.body->inverseMass || b.body->inverseMass)) continue;
+            if (!b.body->collision || b.body->sensor) continue;
             if (overlaps(a,b)) pairs.emplace_back(i,j);
         }
     }

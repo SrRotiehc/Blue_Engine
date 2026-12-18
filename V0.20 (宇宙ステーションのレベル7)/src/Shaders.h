@@ -108,11 +108,22 @@ vec3 bounce(vec3 q,vec3 n) {
 }
 
 void main(){
+#ifdef OPAQUE
+    if (uPass==3) return;
+#endif
     vec4 color=vec4(uShade,uSurfaceAlpha);
     if (uUseTex!=0) color*=texture(uTex,vUV);
+#ifndef OPAQUE
+    if (uPass==3) {
+        if (color.a<=uAlphaRange.x || color.a>uAlphaRange.y) discard;
+        return;
+    }
+#endif
     vec3 face=vec3(0);
     vec3 normal=uPass==0 ? vec3(0) : surfaceNormal(face);
+#ifndef OPAQUE
     if (color.a<=uAlphaRange.x || color.a>uAlphaRange.y) discard;
+#endif
     if (uPass==0) { FragColor=color; return; }
     vec3 n=mat3(uLightView)*normal;
     vec3 albedo=pow(max(color.rgb,vec3(0)),vec3(2.2));

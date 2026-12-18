@@ -252,6 +252,25 @@ def check_lighting(tmp):
         lit = sample(wall, 55)
         shadow = sample(wall, 55, True)
         assert lit[0] > shadow[0]+40, (lit, shadow)
+        assert sample(wall,55,True)==shadow  # reused map
+        # Invisible HUD submissions must not break the caster/receiver batch.
+        hidden=be.loadHud("square",size=(10,20))
+        hidden.opacity(0)
+        distant=be.loadHud("circle",pos=(-200,-200),size=(30,40))
+        distant.rotation(40)
+        for hud in (hidden,distant):
+            wall.render()
+            hud.render()
+            box.render()
+            be.renderScene()
+            assert pixel(55,60)==shadow
+            be.flip()
+        # A blocker outside the camera can still affect the light pass.
+        box.pos(3.4,0,3.4)
+        assert sample(wall,80,True)[0]<lit[0]-40
+        assert sample(wall,80)==lit
+        box.pos(0,0,1.2)
+        assert sample(wall,55,True)==shadow
         box.addAnimation("Move",[dict(time=0,pos=(0,0,0)),dict(time=1,pos=(3,0,0))])
         box.playAnimation("Move",loop=False)
         box.updateAnimation(1)

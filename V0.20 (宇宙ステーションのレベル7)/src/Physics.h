@@ -17,6 +17,7 @@ struct Bounds {
 enum class Type { Dynamic, Static, Kinematic };
 struct Body {
     Transform& transform;
+    std::size_t slot=0;
     Bounds local;
     Type type;
     bool sphere, gravity, sensor, collision=true;
@@ -34,13 +35,14 @@ struct Body {
 struct Shape {
     Body* body;
     Vec center, extent, half;
-    std::array<Vec,3> axis;
+    std::array<Vec,3> axis{};
     explicit Shape(Body& b);
 };
 
 class World {
     std::vector<Body*> bodies;
     std::vector<Shape> shapes;
+    std::vector<std::size_t> nextDynamic;
     std::vector<std::pair<std::size_t,std::size_t>> pairs;
     Vec acceleration{0,-9.81,0};
     double time=0;

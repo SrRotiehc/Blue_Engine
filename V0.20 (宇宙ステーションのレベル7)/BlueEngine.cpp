@@ -101,7 +101,11 @@ void loadGLFunctions(){
 constexpr int VERTEX_FLOATS = blue::MeshData::stride;
 namespace phys = blue::physics;
 namespace anim = blue::anim;
+// GL names may be recycled. Revisions identify immutable snapshots without
+// retaining textures or buffers in the shadow cache.
+std::uint64_t nextRevision=0;
 struct Mesh{
+    std::uint64_t revision=0;
     phys::Bounds bounds;
     GLuint vao=0, vbo=0, ebo=0, normals=0;
     GLsizei indexCount=0;
@@ -130,6 +134,7 @@ Color checkColor(const Color& rgb) {
 }
 
 struct MaterialSet {
+    std::uint64_t revision=++nextRevision;
     std::vector<Batch> batches;
     std::vector<GLuint> textures;
     ~MaterialSet();
@@ -338,8 +343,10 @@ struct Pipeline{
         return prog;
     }
 
-    void build(){
-        program=makeProgram(VERTEX_SHADER_SRC,FRAGMENT_SHADER_SRC);
+    void build(bool opaque=false){
+        std::string source=FRAGMENT_SHADER_SRC;
+        if (opaque) source.insert(source.find('\n')+1,"#define OPAQUE\n");
+        program=makeProgram(VERTEX_SHADER_SRC,source.c_str());
 
         uMVP=gl.GetUniformLocation(program,"uMVP");
         uTex=gl.GetUniformLocation(program,"uTex");
@@ -377,7 +384,7 @@ struct Pipeline{
     void use(){ gl.UseProgram(program); }
     void destroy(){ if (program!=0 && g_context) gl.DeleteProgram(program); program=0; }
 };
-Pipeline g_pipeline;
+Pipeline g_pipeline,g_opaque;
 
 //The HUD pipeline: draws 2D images over the screen. It is separate from the 3D pipeline because a HUD is not a 3D model:
 //The CPU supplies the center after pivot rotation. The vertex shader transforms
@@ -526,6 +533,7 @@ std::shared_ptr<Mesh> uploadModelMesh(const blue::MeshData& data, const std::str
     if (!uploadMesh(*mesh, data.vertices.data(), data.vertices.size(),
                     indices.data(), indices.size()))
         throw std::runtime_error("Could not upload the model: " + name);
+    mesh->revision=++nextRevision;
     mesh->bounds=phys::Bounds::fromVertices(data.vertices.data(),data.vertices.size()/VERTEX_FLOATS,VERTEX_FLOATS);
     if (!data.normals.empty()) {
         if (data.normals.size()!=data.vertices.size()/VERTEX_FLOATS)
@@ -621,13 +629,60 @@ blue::Lighting lighting;
 
 // State captured at render() time. GPU geometry and materials are shared
 // across submissions, including temporary models released before flip().
+using ClipMatrix=std::array<float,16>;
 struct Submission {
     Model_set model;
-    Camera camera;
-    Mat4 projection;
     std::array<float,3> shade;
+    Mat4 transform,normal;
+    ClipMatrix cameraClip,lightClip;
+    bool visible,caster;
 };
 std::vector<Submission> scene;
+struct View {
+    Camera camera;
+    Mat4 projection,vp,light,lightVP;
+    bool active=false,opaque=true,lit=false;
+} view;
+
+// Check equality of the actual inputs in submission order. No pointer or
+// hash comparison can accidentally match a released or overwritten buffer.
+struct Caster {
+    std::uint64_t geometry,material;
+    phys::Transform pose;
+    Color color;
+    std::array<float,3> shade;
+    bool transparent;
+    bool operator==(const Caster& b) const {
+        return geometry==b.geometry && material==b.material && transparent==b.transparent &&
+               pose.pos==b.pose.pos && pose.rot==b.pose.rot && pose.scale==b.pose.scale &&
+               color==b.color && shade==b.shade;
+    }
+};
+struct ShadowCache {
+    std::vector<Caster> last,current;
+    Color origin{};
+    bool valid=false;
+} shadows;
+
+// Separate conservative tests for the camera and the light. Project the
+// local bounds in homogeneous coordinates, without dividing by w. This also
+// works for rotated, nonuniform and near-plane crossing geometry.
+bool inVolume(const Mat4& clip,const phys::Bounds& box,ClipMatrix& out) {
+    for (int i=0;i<16;++i) out[i]=float(clip.m[i]);
+    double center[4],radius[4];
+    for (int i=0;i<4;++i) {
+        center[i]=out[i+12];
+        radius[i]=1e-6*(1+std::abs(out[i+12]));
+        for (int j=0;j<3;++j) {
+            double a=out[4*j+i];
+            center[i]+=a*box.center[j];
+            radius[i]+=std::abs(a)*(.500001*box.size[j]+1e-6*std::abs(box.center[j]));
+        }
+    }
+    double w=center[3]+radius[3];
+    for (int i=0;i<3;++i) if (std::abs(center[i])>w+radius[i]) return false;
+    return true;
+}
 
 void sendMatrix(GLint uniform,const Mat4& m) {
     float f[16];
@@ -659,8 +714,7 @@ Mat4 lightBasis(const Camera& camera) {
     return r;
 }
 
-void setupLighting() {
-    auto& p=g_pipeline;
+void setupLighting(Pipeline& p) {
     auto& s=lighting;
     auto rgb=[](GLint location,blue::Lighting::Vector c,float gain) {
         gl.Uniform3f(location,c[0]*gain/255,c[1]*gain/255,c[2]*gain/255);
@@ -679,26 +733,15 @@ void setupLighting() {
     gl.Uniform1i(p.uFilter,s.filter);
 }
 
-// 0 unlit, 1 reflective shadow map, 2 forward lighting.
-void drawSubmission(const Submission& item,int pass,const Camera& origin,const Mat4& light) {
+// 0 unlit, 1 reflective shadow map, 2 forward lighting, 3 depth only.
+void drawSubmission(const Submission& item,int pass,Pipeline& p) {
     auto& m=item.model;
-    if (pass==1 && !m.castShadow) return;
-    auto& p=g_pipeline;
-    Mat4 rotation=matRotZ(m.rot[2])*matRotY(m.rot[1])*matRotX(m.rot[0]);
-    Mat4 model=matTranslate(m.pos[0]-origin.pos[0],m.pos[1]-origin.pos[1],m.pos[2]-origin.pos[2])
-              *rotation*matScale(m.scale[0],m.scale[1],m.scale[2]);
-    Mat4 vp;
-    if (pass==1) {
-        double s=1./lighting.distance;
-        vp=matScale(s,s,-0.5*s)*light;
-    } else {
-        vp=item.projection*matRotX(item.camera.pitch)*matRotY(item.camera.yaw);
-    }
+    bool lightPass=pass==1 || pass==3;
     gl.Uniform1i(p.uPass,pass);
-    sendMatrix(p.uMVP,vp*model);
-    if (pass) {
-        sendMatrix(p.uModel,model);
-        sendMatrix(p.uNormal,rotation*matScale(1./m.scale[0],1./m.scale[1],1./m.scale[2]));
+    gl.UniformMatrix4fv(p.uMVP,1,GL_FALSE,(lightPass?item.lightClip:item.cameraClip).data());
+    if (pass==1 || pass==2) {
+        sendMatrix(p.uModel,item.transform);
+        sendMatrix(p.uNormal,item.normal);
         gl.Uniform1f(p.uStrength,m.receiveShadow && lighting.shadows ? lighting.strength : 0.f);
     }
     gl.BindVertexArray(m.mesh->vao);
@@ -710,7 +753,7 @@ void drawSubmission(const Submission& item,int pass,const Camera& origin,const M
             gl.Uniform3f(p.uShade,rgb[0],rgb[1],rgb[2]);
             gl.Uniform1f(p.uSurfaceAlpha,b.color[3]);
             gl.Uniform1i(p.uUseTex,b.texture!=0);
-            bool mapped=pass && lighting.normalMaps && b.normalMap;
+            bool mapped=(pass==1 || pass==2) && lighting.normalMaps && b.normalMap;
             gl.Uniform1i(p.uUseNormal,mapped);
             if (mapped) bindTexture(1,b.normalMap);
             bindTexture(0,b.texture);
@@ -722,7 +765,7 @@ void drawSubmission(const Submission& item,int pass,const Camera& origin,const M
         }
     };
     if (!m.transparent) ranges(-1.f,2.f);
-    else if (pass==1) ranges(0.5f,2.f);
+    else if (lightPass) ranges(0.5f,2.f);
     else {
         ranges(0.99f,2.f);
         glEnable(GL_BLEND);
@@ -735,44 +778,76 @@ void drawSubmission(const Submission& item,int pass,const Camera& origin,const M
 }
 
 void flushScene() {
+    view.active=false;
     if (scene.empty()) return;
-    auto& camera=scene.front().camera;
-    auto light=lightBasis(camera);
-    g_pipeline.use();
-    setupLighting();
-    sendMatrix(g_pipeline.uLightView,light);
-    if (lighting.needsMap()) {
-        lightTarget.resize(lighting.size,lighting.size,true);
-        for (int unit=2;unit<=4;++unit) bindTexture(unit,0);
-        gl.ActiveTexture(GL_TEXTURE0);
-        lightTarget.bind();
-        glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
-        glClear(GL_DEPTH_BUFFER_BIT);
-        for (auto& item:scene) drawSubmission(item,1,camera,light);
-        bindScene();
-        glPolygonMode(GL_FRONT_AND_BACK,g_wireframe?GL_LINE:GL_FILL);
+    auto& p=view.opaque?g_opaque:g_pipeline;
+    p.use();
+    if (view.lit) {
+        setupLighting(p);
+        sendMatrix(p.uLightView,view.light);
+    }
+    if (view.lit && lighting.needsMap()) {
+        if (!shadows.valid || shadows.origin!=view.camera.pos || shadows.last!=shadows.current) {
+            shadows.valid=false;
+            bool depthOnly=lighting.indirect==0;
+            lightTarget.resize(lighting.size,lighting.size,true,depthOnly);
+            for (int unit=2;unit<=4;++unit) bindTexture(unit,0);
+            gl.ActiveTexture(GL_TEXTURE0);
+            lightTarget.bind();
+            glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            for (auto& item:scene) if (item.caster) drawSubmission(item,depthOnly?3:1,p);
+            bindScene();
+            glPolygonMode(GL_FRONT_AND_BACK,g_wireframe?GL_LINE:GL_FILL);
+            shadows.last.swap(shadows.current);
+            shadows.origin=view.camera.pos;
+            shadows.valid=true;
+        }
         bindTexture(2,lightTarget.depth);
         bindTexture(3,lightTarget.color);
         bindTexture(4,lightTarget.facing);
     }
-    for (auto& item:scene)
-        drawSubmission(item,lighting.enabled && item.model.lit ? 2 : 0,camera,light);
+    for (auto& item:scene) if (item.visible)
+        drawSubmission(item,lighting.enabled && item.model.lit ? 2 : 0,p);
     gl.BindVertexArray(0);
     gl.ActiveTexture(GL_TEXTURE0);
     scene.clear();
+    shadows.current.clear();
 }
 
 void drawModel(Model_set& m) {
     beginFrame();
     if (!m.mesh || (m.blank && m.transparent)) return;
     if (g_camera.dirty) applyProjection();
-    // A camera change starts a new view, a model transform does not.
-    if (!scene.empty()) {
-        auto& c=scene.front().camera;
-        if (c.pos!=g_camera.pos || c.yaw!=g_camera.yaw || c.pitch!=g_camera.pitch || c.fov!=g_camera.fov)
-            flushScene();
+    const auto& c=view.camera;
+    if (view.active && (c.pos!=g_camera.pos || c.yaw!=g_camera.yaw || c.pitch!=g_camera.pitch ||
+        c.fov!=g_camera.fov || view.projection.m[0]!=g_proj.m[0])) flushScene();
+    if (!view.active) {
+        view.camera=g_camera;
+        view.projection=g_proj;
+        view.vp=g_proj*matRotX(c.pitch)*matRotY(c.yaw);
+        if (lighting.enabled) view.light=lightBasis(c);
+        if (lighting.needsMap()) {
+            double s=1./lighting.distance;
+            view.lightVP=matScale(s,s,-0.5*s)*view.light;
+        }
+        view.active=view.opaque=true;
+        view.lit=false;
     }
-    scene.push_back({m,g_camera,g_proj,{g_shade[0],g_shade[1],g_shade[2]}});
+    Mat4 rotation=matRotZ(m.rot[2])*matRotY(m.rot[1])*matRotX(m.rot[0]);
+    Mat4 model=matTranslate(m.pos[0]-c.pos[0],m.pos[1]-c.pos[1],m.pos[2]-c.pos[2])
+              *rotation*matScale(m.scale[0],m.scale[1],m.scale[2]);
+    ClipMatrix cameraClip{},lightClip{};
+    bool visible=inVolume(view.vp*model,m.mesh->bounds,cameraClip);
+    bool caster=lighting.needsMap() && m.castShadow && inVolume(view.lightVP*model,m.mesh->bounds,lightClip);
+    if (!visible && !caster) return;
+    std::array<float,3> shade={g_shade[0],g_shade[1],g_shade[2]};
+    Mat4 normal;
+    if (lighting.enabled) normal=rotation*matScale(1./m.scale[0],1./m.scale[1],1./m.scale[2]);
+    scene.push_back({m,shade,model,normal,cameraClip,lightClip,visible,caster});
+    if (caster) shadows.current.push_back({m.mesh->revision,m.material->revision,m,m.color,shade,m.transparent});
+    view.lit|=visible && lighting.enabled && m.lit;
+    view.opaque&=!m.transparent;
     if (!lighting.enabled) flushScene();
 }
 
@@ -791,13 +866,19 @@ struct Hud_set : blue::HudGeometry {
 //what is rendered later is on top, so render the HUD after the 3D models of the frame
 void drawHud(Hud_set& h){
     if (!g_glAlive) return;
-    flushScene();
-    beginFrame(); //clears the screen if this is the first thing drawn in the frame
+    beginFrame();
     if ((h.texture==0 && h.shape==blue::HudShape::Image) || g_hudQuad.vao==0) return; //unloaded
     double w=h.size[0], hgt=h.size[1];
     if (w<=0.0 || hgt<=0.0 || h.opacity<=0.0f) return; //nothing to see
 
     const auto t=h.transform();
+    // The quad includes a one-pixel antialiasing fringe. Rotate the padded
+    // extents around the actual pivot before rejecting an offscreen HUD.
+    double dx=std::abs(t.cosine)*(.5*w+1)+std::abs(t.sine)*(.5*hgt+1);
+    double dy=std::abs(t.sine)*(.5*w+1)+std::abs(t.cosine)*(.5*hgt+1);
+    if (t.center[0]+dx<0 || t.center[0]-dx>w_x ||
+        t.center[1]+dy<0 || t.center[1]-dy>w_y) return;
+    flushScene();
     g_hudPipeline.use();
     gl.Uniform2f(g_hudPipeline.uCenter,(float)t.center[0],(float)t.center[1]);
     gl.Uniform2f(g_hudPipeline.uSize,(float)w,(float)hgt);
@@ -905,6 +986,8 @@ public:
                 gl.BufferData(GL_ARRAY_BUFFER,GLsizeiptr(buffer.size()*sizeof(buffer[0])),
                               buffer.data(),GL_STREAM_DRAW);
             };
+            mesh->bounds=phys::Bounds::fromVertices(pose.vertices.data(),mesh->vertexCount,VERTEX_FLOATS);
+            mesh->revision=++nextRevision;
             stream(mesh->vbo,pose.vertices);
             stream(mesh->normals,pose.normals);
             gl.BindBuffer(GL_ARRAY_BUFFER,0);
@@ -1084,7 +1167,9 @@ void setResolution(int width,int height) {
 void configureLighting(const blue::Lighting& config) {
     requireGL();
     flushScene();
-    if (!config.needsMap() || config.size!=lighting.size) lightTarget.destroy();
+    shadows.valid=false;
+    if (!config.needsMap() || config.size!=lighting.size ||
+        (config.indirect==0)!=(lighting.indirect==0)) lightTarget.destroy();
     lighting=config;
 }
 
@@ -1141,12 +1226,13 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
 
         loadGLFunctions();
         g_pipeline.build();
+        g_opaque.build(true);
         g_hudPipeline.build();
         makeHudQuad();
     }catch(...){
         destroyMesh(g_hudQuad);
         g_hudPipeline.destroy();
-        g_pipeline.destroy();
+        g_pipeline.destroy(); g_opaque.destroy();
         destroyWindow();
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         throw;
@@ -1162,6 +1248,8 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
 void engineQuit(){
     blue::audio::shutdown();
     scene.clear();
+    view={};
+    shadows={};
     sceneTarget.destroy();
     lightTarget.destroy();
     for (auto& w: g_models) if (auto m=w.lock()) m->unload();
@@ -1176,7 +1264,7 @@ void engineQuit(){
     g_hudsPruneAt=64;
     if (g_glAlive) destroyMesh(g_hudQuad); else g_hudQuad=Mesh();
     g_hudPipeline.destroy();
-    g_pipeline.destroy();
+    g_pipeline.destroy(); g_opaque.destroy();
     g_glAlive=false;
     g_frameStarted=false;
     win={};

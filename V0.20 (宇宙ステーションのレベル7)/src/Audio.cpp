@@ -51,6 +51,49 @@ void SDLCALL mix(void*, Uint8* stream, int bytes) noexcept {
         const auto frames = c.frames();
         const auto end = std::uint64_t(frames) * outputRate;
         const float gain = static_cast<float>(master * v.gain);
+        if (gain==0) {
+            // A muted voice still advances and finishes on the same frame.
+            v.cursor+=(count/2)*c.rate;
+            if (v.cursor>=end) {
+                if (v.loop) v.cursor%=end;
+                else {
+                    v.cursor=((end+c.rate-1)/c.rate)*c.rate;
+                    v.id=0;
+                    pending.store(true,std::memory_order_relaxed);
+                }
+            }
+            continue;
+        }
+        if (c.rate==outputRate) {
+            // No resampling. Work on contiguous spans up to the loop boundary.
+            std::size_t pos=v.cursor/outputRate;
+            for (std::size_t i=0;i<count/2;) {
+                auto n=std::min(frames-pos,count/2-i);
+                auto* dst=out+2*i;
+                const auto* src=c.samples.data()+pos*c.channels;
+                if (c.channels==2) {
+                    for (std::size_t j=0;j<2*n;++j) dst[j]+=gain*src[j];
+                } else {
+                    for (std::size_t j=0;j<n;++j) {
+                        float x=gain*src[j];
+                        dst[2*j]+=x;
+                        dst[2*j+1]+=x;
+                    }
+                }
+                i+=n;
+                pos+=n;
+                if (pos==frames) {
+                    if (v.loop) pos=0;
+                    else {
+                        v.id=0;
+                        pending.store(true,std::memory_order_relaxed);
+                        break;
+                    }
+                }
+            }
+            v.cursor=std::uint64_t(pos)*outputRate;
+            continue;
+        }
         for (std::size_t i = 0; i + 1 < count; i += 2) {
             const auto frame = v.cursor / outputRate;
             const auto next = frame + 1 < frames ? frame + 1 : (v.loop ? 0 : frame);
