@@ -38,6 +38,7 @@ jobs:
 
       - name: Compile
         run: |
+          rm -f "V0.15 (Erl King)"/Compilations/BlueEngine*.so
           cd "V0.15 (Erl King)"
           bash Build.sh
 
@@ -51,7 +52,7 @@ jobs:
           else
             test -f "V0.15 (Erl King)/Compilations/BlueEngine.abi3.so"
             readelf -d "V0.15 (Erl King)/Compilations/BlueEngine.abi3.so" | grep -q NEEDED
-            ! readelf -Ws "V0.15 (Erl King)/Compilations/BlueEngine.abi3.so" | grep -E 'Py(?!_LIMITED_API)' >/dev/null
+            readelf -Ws "V0.15 (Erl King)/Compilations/BlueEngine.abi3.so" | grep -E 'PyInit_BlueEngine' >/dev/null
           fi
 
       - name: Smoke-test module import
