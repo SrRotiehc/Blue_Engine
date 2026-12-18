@@ -1,5 +1,6 @@
 #include <nanobind/nanobind.h>
 #include "src/Assets.h"
+#include "src/Audio.h"
 #include "src/Gpu.h"
 #include <bitset>
 #include <cctype>
@@ -729,7 +730,7 @@ void limitFrameRate(){
 //Closes the OpenGL context and the window
 void destroyWindow(){
     if (g_context){ SDL_GL_DeleteContext(g_context); g_context=nullptr; }
-    if (g_window){ SDL_DestroyWindow(g_window); g_window=nullptr; SDL_Quit(); }
+    if (g_window){ SDL_DestroyWindow(g_window); g_window=nullptr; }
 }
 
 //Reads the real size of the window (it changes when the player resizes it or goes fullscreen) and adapts the drawing to it
@@ -784,7 +785,7 @@ void engineInit(int width,int height,const std::string& title,bool resizable){
         g_hudPipeline.destroy();
         g_pipeline.destroy();
         destroyWindow();
-        SDL_Quit();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
         throw;
     }
     updateWindowSize(); //the real size of the window
@@ -796,6 +797,7 @@ void engineInit(int width,int height,const std::string& title,bool resizable){
 
 //Frees the models and closes the window. Safe to call more than once
 void engineQuit(){
+    blue::audio::shutdown();
     for (auto& w: g_models) if (auto m=w.lock()) m->unload();
     g_models.clear();
     g_modelsPruneAt=64;
@@ -808,7 +810,10 @@ void engineQuit(){
     g_glAlive=false;
     g_frameStarted=false;
     g_resizable=false;
-    destroyWindow();
+    if (g_window) {
+        destroyWindow();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    }
 }
 
 //Switches between the window and the fullscreen (the desktop resolution is kept, so there is no screen flicker)
@@ -962,6 +967,7 @@ void engineWindowColor(std::array<double,3> color){
 
 //Shows what was drawn
 void engineFlip(){
+    blue::audio::collectFinished();
     requireGL();
     beginFrame(); //a frame where nothing was drawn still shows the window color
     glFlush();
@@ -1104,8 +1110,21 @@ std::shared_ptr<Hud> engineLoadHud(const std::string& image,std::array<double,2>
     return hud;
 }
 
+// The same operations accept one playback or every active copy of a sound.
+template<class T>
+void bindSoundControls(py::module_& m) {
+    namespace audio = blue::audio;
+    m.def("pauseSound", [](const T& s) { audio::pauseSound(s); }, py::arg("sound"));
+    m.def("resumeSound", [](const T& s) { audio::resumeSound(s); }, py::arg("sound"));
+    m.def("stopSound", [](const T& s) { audio::stopSound(s); }, py::arg("sound"));
+    m.def("setSoundVolume", [](const T& s, double v) { audio::setSoundVolume(s, v); },
+          py::arg("sound"), py::arg("volume"));
+    m.def("isSoundPlaying", [](const T& s) { return audio::isSoundPlaying(s); }, py::arg("sound"));
+    m.def("isSoundPaused", [](const T& s) { return audio::isSoundPaused(s); }, py::arg("sound"));
+}
+
 NB_MODULE(BlueEngine,m){
-    m.doc()="BlueEngine: window, input, camera and models controlled from python";
+    m.doc()="BlueEngine: window, input, camera, models and audio controlled from Python";
     py::module_::import_("atexit").attr("register")(py::cpp_function(&engineQuit));
 
     m.def("start", [](int w, int h, const std::string& title, bool resizable) {
@@ -1120,6 +1139,21 @@ NB_MODULE(BlueEngine,m){
     m.def("deltaTime", []() { return frame.delta; });
     m.def("ver", &printVersions);
     blue::bindGpu(m, g_glAlive);
+
+    namespace audio = blue::audio;
+    py::class_<audio::Sound>(m, "Sound")
+        .def("duration", &audio::Sound::duration, "Duration in seconds.")
+        .def("unload", &audio::Sound::unload, "Stop all copies and release the decoded audio.");
+    py::class_<audio::Playback>(m, "Playback");
+    m.def("loadSound", &audio::loadSound, py::arg("path"), py::call_guard<py::gil_scoped_release>(),
+          "Decode a mono or stereo WAV, AIFF, MP3, FLAC or Ogg Vorbis file.");
+    m.def("playSound", &audio::playSound, py::arg("sound"), py::arg("volume")=1.0, py::arg("loop")=false,
+          "Start a new playback. Volume ranges from 0.0 to 1.0.");
+    bindSoundControls<audio::Sound>(m);
+    bindSoundControls<audio::Playback>(m);
+    m.def("stopAllSounds", &audio::stopAllSounds);
+    m.def("setMasterVolume", &audio::setMasterVolume, py::arg("volume"));
+    m.def("getMasterVolume", &audio::getMasterVolume);
 
     // Low-level entry points kept for existing games.
     m.def("_start",&engineInit,py::arg("width"),py::arg("height"),py::arg("title"),py::arg("resizable")=false);

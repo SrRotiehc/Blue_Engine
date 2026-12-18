@@ -83,12 +83,62 @@ Assimp imports the non-OBJ formats. The engine uses positions, texture coordinat
 
 `loadModel` and `loadHud` share the same RGBA8 pipeline. For DDS and KTX, the engine decodes the largest 2D mip level on the CPU. Cube maps, arrays and volume textures are unsupported. BC4 and BC5 use unsigned channels. HDR and BC6H lose values outside the display range. This build does not provide HDR lighting. The maximum encoded image size is 256 MiB. A decoded image can contain up to 67,108,864 pixels, subject to the OpenGL driver limit per dimension.
 
+## Play sounds
+
+`loadSound(path)` decodes a WAV, AIFF, MP3, FLAC or Ogg Vorbis file and returns a reusable `Sound`. Use a string path. The engine accepts mono and stereo audio. Call `playSound(sound, volume=1.0, loop=False)` once per trigger. It starts a new playback immediately and returns a `Playback` handle. Changing a Python variable alone has no effect on a playing sound. Pass its new value to `setSoundVolume`.
+
+```python
+import BlueEngine as be
+
+be.start(960, 540, "Sound test")
+try:
+    music = be.loadSound("music.ogg")
+    click = be.loadSound("click.wav")
+    volume = 0.5
+    track = be.playSound(music, volume=volume, loop=True)
+    while be.running():
+        if be.keyPressed("escape"):
+            break
+        if be.keyPressed("space"):
+            be.playSound(click, volume=0.8)
+        if be.keyPressed("p"):
+            if be.isSoundPaused(track):
+                be.resumeSound(track)
+            else:
+                be.pauseSound(track)
+        if be.keyPressed("up") or be.keyPressed("down"):
+            step = 0.1 if be.keyPressed("up") else -0.1
+            volume = max(0.0, min(1.0, volume + step))
+            be.setSoundVolume(track, volume)
+        be.flip()
+finally:
+    be.quit()
+```
+
+Use a `Playback` to control one instance or pass the `Sound` to control all its current instances. Future plays always use the volume passed to `playSound`. All volumes must be finite numbers from `0.0` (silent) to `1.0` (full level).
+
+| Function | Effect |
+| --- | --- |
+| `setSoundVolume(target, volume)` | Change the level during playback or while paused. |
+| `pauseSound(target)`, `resumeSound(target)` | Freeze and continue from the same sample. |
+| `stopSound(target)` | End playback. A new play starts at the beginning. |
+| `isSoundPlaying(target)`, `isSoundPaused(target)` | Check whether any matching instance is playing or paused, respectively. |
+| `setMasterVolume(volume)`, `getMasterVolume()` | Set or read the multiplier applied to all sounds. The default is 1.0. |
+| `stopAllSounds()` | Stop all playing and paused instances. |
+| `sound.duration()`, `sound.unload()` | Read the length in seconds, or stop all copies and release this sound's PCM data. |
+
+The SDL2 output opens on the first play. Loading and playback also work without a window. The mixer runs independently of `flip()` and supports up to 64 simultaneous instances, including paused ones. A further play raises `RuntimeError` until a channel becomes free. Completed handles cannot affect subsequent plays. `quit()` closes the device, stops all playback and resets master volume. Loaded sounds remain reusable until unloaded or released.
+
+Files are decoded into memory at their original sample rate. The limits per sound are 128 MiB encoded and 256 MiB of float PCM. For example, a stereo track at 48 kHz uses about 22 MiB per minute. The mixer converts to 48 kHz stereo and clips the sum to the output range. Lower the master volume when layering many loud sounds. Ogg Opus, AAC and streaming are outside this build.
+
 ## Build
 
 Use a compiler with C++17 floating-point `std::from_chars`, CMake 3.26+, pkg-config, CPython 3.11 and 3.12 with headers, SDL2, OpenGL, zlib, Assimp 5.2 or newer, libwebp and the TurboJPEG development files. Install the native development packages for your distribution.
 
 - Fedora — `sudo dnf install gcc-c++ cmake pkgconf-pkg-config SDL2-devel mesa-libGL-devel zlib-ng-compat-devel turbojpeg-devel assimp-devel libwebp-devel`
 - Debian or Ubuntu — `sudo apt install build-essential cmake pkg-config libsdl2-dev libgl-dev zlib1g-dev libturbojpeg0-dev libassimp-dev libwebp-dev`
+
+The first configure downloads the four pinned [dr_libs](https://github.com/mackron/dr_libs) and [stb_vorbis](https://github.com/nothings/stb) source files to `.build/audio-codecs/`. CMake verifies their SHA-256 checksums. To build offline, place the files listed in `cmake/AudioCodecs.cmake` in that directory first. Both Python modules include the audio decoders. Games require no additional audio libraries beyond SDL2.
 
 From the V0.20 directory, run the following with both Python interpreters available.
 
@@ -97,9 +147,12 @@ python3.12 -m pip install nanobind==3.1.0
 bash Build.sh
 python3.12 -I -S smoke.py
 python3.12 -I -S tests/formats.py
+python3.12 -I -S tests/audio.py
 ```
 
 You can also pass two interpreter paths to `bash Build.sh /path/to/python3.11 /path/to/python3.12`. The builder checks which file each available interpreter loads with Python site packages disabled. Use a graphical session for the rendering test, or run `xvfb-run -a python3.12 -I -S smoke.py --events` with Mesa and Xvfb for the automated input checks.
+
+The audio test captures SDL output to a temporary file and checks levels, pause continuity, channel reuse and cleanup. CI also generates five short tone fixtures with FFmpeg for the decoder tests. FFmpeg is only used for generating test files.
 
 Local builds normally link the system Assimp, WebP and TurboJPEG shared libraries. Install their matching runtimes when distributing those builds. The [Linux workflow](../.github/workflows/v020.yml) builds position-independent archives of Assimp 6.0.6, the libwebp 1.6.0 decoder and libjpeg-turbo 3.2.2 into both modules. It checks that the resulting binaries can run without these shared libraries. The BC decoder is the unmodified [bcdec 0.985](https://github.com/iOrange/bcdec/tree/80859ed3b7afb1c527a2a99d70c61457bea72d0c) header.
 

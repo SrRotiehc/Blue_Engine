@@ -47,7 +47,8 @@ else()
     set(JPEG_CODEC "${TURBOJPEG_LIBRARY}")
 endif()
 
-set(ENGINE_SOURCES BlueEngine.cpp src/Gpu.cpp src/Obj.cpp src/Scene.cpp src/Image.cpp src/Container.cpp src/Png.cpp src/Jpeg.cpp)
+include(cmake/AudioCodecs.cmake)
+set(ENGINE_SOURCES BlueEngine.cpp src/Audio.cpp src/AudioDecode.cpp src/Gpu.cpp src/Obj.cpp src/Scene.cpp src/Image.cpp src/Container.cpp src/Png.cpp src/Jpeg.cpp)
 if(BLUEENGINE_STABLE_ABI)
     nanobind_add_module(BlueEngine NB_STATIC STABLE_ABI ${ENGINE_SOURCES})
 else()
@@ -55,7 +56,7 @@ else()
 endif()
 
 target_compile_features(BlueEngine PRIVATE cxx_std_17)
-target_include_directories(BlueEngine PRIVATE "${TURBOJPEG_INCLUDE_DIR}" "${ASSIMP_HEADERS}" "${WEBP_HEADERS}")
+target_include_directories(BlueEngine PRIVATE "${BLUEENGINE_AUDIO_DIR}" "${TURBOJPEG_INCLUDE_DIR}" "${ASSIMP_HEADERS}" "${WEBP_HEADERS}")
 target_link_options(BlueEngine PRIVATE "LINKER:--exclude-libs,libturbojpeg.a:libassimp.a:libwebpdecoder.a")
 target_link_libraries(BlueEngine PRIVATE
     "${ASSIMP_LIB}"
