@@ -30,6 +30,71 @@ finally:
     be.quit()
 ```
 
+## 3D physics
+
+Physics is opt-in. Call `addPhysics()` on a loaded 3D model. Its existing position, rotation and scale define the collider. Keep a reference to every model you want to simulate, including the floor. Draw the objects normally. Physics runs independently of visibility.
+
+```python
+import BlueEngine as be
+
+be.start(960, 540, "Jump")
+try:
+    floor = be.loadModel("cube", pos=(0, -1.25, 0), scale=(8, 0.5, 4))
+    floor.addPhysics("static")
+    ball = be.loadModel("sphere", pos=(0, 1.5, 0), color=(255, 110, 55))
+    ball.addPhysics(mass=1, restitution=0.35, friction=0.4)
+
+    while be.running():
+        if be.keyPressed("escape"):
+            break
+        if be.keyPressed("space") and ball.isGrounded():
+            ball.applyImpulse((0, 6, 0))
+        floor.render()
+        ball.render()
+        be.flip()
+finally:
+    be.quit()
+```
+
+Run [physics_demo.py](physics_demo.py) next to the extension. Use A and D to accelerate the orange ball, Space to jump, R to reset and Escape to quit.
+
+### Attach a body
+
+```python
+model.addPhysics(body="dynamic", collider="auto", mass=1.0, gravity=True,
+                 friction=0.5, restitution=0.0, sensor=False, size=None, offset=None)
+```
+
+| Option | Behavior |
+| --- | --- |
+| `body="dynamic"` | Gravity, force and impacts change velocity. Mass must be positive. |
+| `body="static"` | Fixed solid such as a floor or wall. You can reposition it directly. |
+| `body="kinematic"` | Moves by velocity and can push dynamic bodies. Ignores forces and gravity. |
+| `collider="auto"` | Uses a sphere for the built-in sphere and an oriented bounding box for other models. Override with `"sphere"` or `"box"`. |
+| `size`, `offset` | Optional local triples. Size sets full positive dimensions. Offset sets the center relative to the model origin. Defaults use the mesh bounds, including off-center imported geometry. A sphere uses the largest scaled dimension as its diameter. Zero-thickness geometry gets a thickness of 0.02 world units. |
+| `friction`, `restitution` | Values from 0 to 1. Pair friction is the geometric mean. The greater restitution sets bounce. Slow impacts settle. |
+| `sensor=True` | Detect overlap without blocking movement. Use a static sensor for a stationary pickup or goal. |
+
+### Control movement and query contacts
+
+| Method | Behavior |
+| --- | --- |
+| `be.setGravity((0, -9.81, 0))`, `be.getGravity()` | Set or read world acceleration. Y points up. Distances are in world units and time is in seconds. |
+| `model.gravity(False)`, `model.gravity()` | Disable or check the gravity flag on this model. Turning off gravity preserves velocity. |
+| `model.velocity(2, 0, 0)`, `model.velocity()` | Set or read world velocity. A tuple is also accepted. Static bodies cannot be given velocity. |
+| `model.applyImpulse((0, 6, 0))` | Instantly change dynamic velocity by impulse divided by mass. |
+| `model.force((10, 0, 0))`, `model.force()` | Set or read a persistent force on a dynamic body. Pass `(0, 0, 0)` to stop applying it. |
+| `model.collision(False)`, `model.collision()` | Disable or check collision detection and response. Motion continues. |
+| `a.collidesWith(b)` | Check current contact or overlap, including sensors. Both models must have physics. A short impact may end before this query. |
+| `model.isGrounded()` | Check current support against gravity. Sensors do not provide support. |
+| `model.hasPhysics()`, `model.removePhysics()` | Inspect or detach the body. The pose stays intact. Remove before replacing a body. Unloading a model or quitting automatically detaches it. |
+
+### Simulation clock and limits
+
+The normal `flip()` advances physics once after presentation for the next frame. It uses the engine's capped frame delta and a fixed 1/120 s accumulator. For deterministic stepping, call `be.setPhysicsAuto(False)` and then `be.stepPhysics(dt)` with 0 to 1 second per call. Use `be.setPhysicsAuto(True)` to resume. A manual step suppresses automatic advancement at the next `flip()` even if auto mode is enabled. Rendering a model twice never steps it twice.
+
+The native solver handles linear motion and contacts between oriented boxes and spheres. The broad phase sorts bounds on X before testing candidate pairs. Rotation follows the model's transform. Impacts do not generate angular velocity or torque. Concave meshes and capsules use simple proxy colliders. The solver takes up to 16 subdivisions per tick for speed. Extreme speeds or teleporting with `pos()` or `move()` can still skip thin obstacles. Use velocity for continuous movement.
+
 ## Raster lighting and shadows
 
 3D lighting is enabled by default. The built-in GLSL 330 shaders use a directional sun, sky and ground ambient light, Blinn-Phong highlights, filtered shadow mapping and an approximate single bounce of diffuse light. The first raster pass stores depth, surface orientation and reflected color as seen from the sun. The camera pass uses this reflective shadow map to estimate nearby color bleed. No rays, path tracing, temporal reconstruction or frame generation are used.
