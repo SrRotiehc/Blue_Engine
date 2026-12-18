@@ -2,7 +2,7 @@
 <table align="right">
   <tr>
     <td>
-      <img src="BlueEngineLogo.png" width="200" alt="BlueEngine Logo">
+      <img src="TRE_logo.png" width="200" alt="TRE Logo">
     </td>
   </tr>
   <tr>
