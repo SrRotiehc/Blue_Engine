@@ -1,5 +1,5 @@
 #include <nanobind/nanobind.h>
-#include "src/Assets.h"
+#include "src/Primitives.h"
 #include "src/Audio.h"
 #include "src/Gpu.h"
 #include <bitset>
@@ -32,7 +32,7 @@ namespace py = nanobind;
 
 //---------------- How a model reaches the screen (GPU pipeline) ----------------
 //Load time, once per model (the CPU only copies data):
-//  blue::loadMesh (or makePlane) gives the vertices (x,y,z,u,v) and the triangle indices -> they are copied to the GPU:
+//  blue::loadMesh (or blue::makePrimitive) gives the vertices (x,y,z,u,v) and the triangle indices -> they are copied to the GPU:
 //    VBO = the vertices, EBO = the triangle indices, VAO = remembers how both are read
 //Every frame, for each model.render():
 //  CPU: builds ONE matrix (projection * camera * model position/rotation/scale) and sends it as a uniform
@@ -104,11 +104,24 @@ struct Batch {
     std::array<float, 4> color;
 };
 
+using Color = std::array<double,3>;
+
+auto colorTuple(const Color& rgb) {
+    return std::make_tuple(rgb[0], rgb[1], rgb[2]);
+}
+
+Color checkColor(const Color& rgb) {
+    for (double component : rgb)
+        if (!(component >= 0 && component <= 255))
+            throw py::value_error("Color components must be between 0 and 255");
+    return rgb;
+}
+
 struct Model_set{
-    Mesh mesh;
+    std::shared_ptr<Mesh> mesh;
+    Color color{255,255,255};
     std::vector<Batch> batches;
     std::vector<GLuint> textures; // one owner per texture, even if multiple batches use it
-    int texW=0, texH=0; //texture size in pixels (used to give the flat plane the same proportion as the image)
     bool transparent=false; //true = the alpha channel of the texture is used (transparent pixels), false = alpha is ignored
     bool blank=false;       //plane created with neither .obj nor texture: with transparent=true it is not drawn at all
     double pos[3]={0.0,0.0,0.0};
@@ -372,18 +385,38 @@ const char* HUD_FRAGMENT_SHADER_SRC=R"GLSL(#version 330 core
 in vec2 vUV;
 uniform sampler2D uTex;
 uniform float uOpacity; //0..1, multiplies the alpha
-uniform int uUseAlpha;  //1 = the alpha of the image counts, 0 = the image is drawn opaque
+uniform int uUseAlpha;
+uniform int uShape; // blue::HudShape, 0 selects an image
+uniform vec3 uTint;
 out vec4 FragColor;
+
+// Coverage depends on the final pixel footprint, even after scaling or rotation.
+// A solid rectangle fills the quad. Other masks clip the quad in local space.
+float coverage(){
+    if (uShape==1) return 1.0;
+    vec2 p=abs(vUV*2.0-1.0);
+    float d;
+    if (uShape==3) d=p.x-vUV.y;                  // triangle pointing up
+    else if (uShape==4) d=p.x+p.y-1.0;          // diamond
+    else {
+        float r=length(p);
+        d=(uShape==5) ? max(r-1.0,0.68-r) : r-1.0; // ring or ellipse
+    }
+    return clamp(0.5-d/max(fwidth(d),0.00001),0.0,1.0);
+}
 void main(){
-    vec4 color=texture(uTex,vUV);
-    float alpha=(uUseAlpha!=0?color.a:1.0)*uOpacity;
-    FragColor=vec4(color.rgb,alpha);
+    if (uShape==0) {
+        vec4 color=texture(uTex,vUV);
+        FragColor=vec4(color.rgb*uTint,(uUseAlpha!=0?color.a:1.0)*uOpacity);
+    } else {
+        FragColor=vec4(uTint,coverage()*uOpacity);
+    }
 }
 )GLSL";
 
 struct HudPipeline{
     GLuint program=0;
-    GLint uPos=-1, uSize=-1, uRot=-1, uScreen=-1, uTex=-1, uOpacity=-1, uUseAlpha=-1;
+    GLint uPos=-1, uSize=-1, uRot=-1, uScreen=-1, uTex=-1, uOpacity=-1, uUseAlpha=-1, uShape=-1, uTint=-1;
 
     void build(){
         program=Pipeline::makeProgram(HUD_VERTEX_SHADER_SRC,HUD_FRAGMENT_SHADER_SRC);
@@ -394,6 +427,8 @@ struct HudPipeline{
         uTex=gl.GetUniformLocation(program,"uTex");
         uOpacity=gl.GetUniformLocation(program,"uOpacity");
         uUseAlpha=gl.GetUniformLocation(program,"uUseAlpha");
+        uShape=gl.GetUniformLocation(program,"uShape");
+        uTint=gl.GetUniformLocation(program,"uTint");
         gl.UseProgram(program);
         gl.Uniform1i(uTex,0); //the image is always on texture unit 0
     }
@@ -438,11 +473,21 @@ void loadTextureInto(const std::string& path, GLuint& texture, int& width, int& 
     height = image.height;
 }
 
+// A model owns its textures. Geometry can be shared by many instances.
+std::shared_ptr<Mesh> uploadModelMesh(const blue::MeshData& data, const std::string& name) {
+    std::shared_ptr<Mesh> mesh(new Mesh, [](Mesh* m) {
+        if (g_glAlive) destroyMesh(*m);
+        delete m;
+    });
+    if (!uploadMesh(*mesh, data.vertices.data(), data.vertices.size(),
+                    data.indices.data(), data.indices.size()))
+        throw std::runtime_error("Could not upload the model: " + name);
+    return mesh;
+}
+
 void loadModel(const std::string& path, Model_set& model, const std::string& overridePath) {
     auto mesh = blue::loadMesh(path, overridePath.empty());
-    if (!uploadMesh(model.mesh, mesh.vertices.data(), mesh.vertices.size(),
-                    mesh.indices.data(), mesh.indices.size()))
-        throw std::runtime_error("Could not upload the model: " + path);
+    model.mesh = uploadModelMesh(mesh, path);
     const auto limit = textureLimit();
     const GLint wrap = mesh.tiles ? GL_REPEAT : GL_CLAMP_TO_EDGE;
     std::unordered_map<std::string, GLuint> cache;
@@ -484,25 +529,21 @@ void loadModel(const std::string& path, Model_set& model, const std::string& ove
     }
 }
 
-//Builds a flat 2D model (like a sheet of paper) for a texture, used when loadModel gets only a texture
-//It lies on the XY plane, centered on the origin and facing +Z (towards a camera that looks down -Z).
-//Its height is 1 unit and its width keeps the proportion of the image, so the picture is never stretched.
-//There is no face culling in drawModel, so both sides of the paper are visible.
-//pos, scale and rotation work exactly like in any other model
-void makePlane(Model_set&m){
-    float aspect=(m.texW>0 && m.texH>0)?(float)m.texW/(float)m.texH:1.0f;
-    float hw=aspect*0.5f, hh=0.5f;
-
-    const float vertices[4*VERTEX_FLOATS]={
-        //x    y    z     u     v   (same uv convention as .obj: v=0 at the bottom)
-        -hw, -hh, 0.0f, 0.0f, 0.0f,
-         hw, -hh, 0.0f, 1.0f, 0.0f,
-         hw,  hh, 0.0f, 1.0f, 1.0f,
-        -hw,  hh, 0.0f, 0.0f, 1.0f
-    };
-    const uint32_t indices[6]={0,1,2, 0,2,3}; //two triangles
-    if (!uploadMesh(m.mesh,vertices,4*VERTEX_FLOATS,indices,6)) throw std::runtime_error("The GPU could not store the plane");
-    m.batches.push_back({0, 6, m.textures.empty() ? 0u : m.textures.front(), {1,1,1,1}});
+// Reuse the immutable VAO and buffers until the last instance is unloaded.
+// A weak cache cannot keep geometry alive across quit() and a new GL context.
+std::shared_ptr<Mesh> primitiveMesh(blue::Primitive kind, float aspect) {
+    static std::unordered_map<blue::Primitive, std::weak_ptr<Mesh>> cache;
+    if (aspect != 1) {
+        // Only the original loadModel(texture=...) plane follows the image aspect.
+        auto plane = blue::makePrimitive(blue::Primitive::Plane);
+        for (size_t i=0; i<plane.vertices.size(); i+=VERTEX_FLOATS) plane.vertices[i] *= aspect;
+        return uploadModelMesh(plane, "image plane");
+    }
+    auto& entry = cache[kind];
+    if (auto mesh = entry.lock()) return mesh;
+    auto mesh = uploadModelMesh(blue::makePrimitive(kind), "primitive");
+    entry = mesh;
+    return mesh;
 }
 
 void applyProjection(); //defined below, next to the other engine functions
@@ -516,7 +557,7 @@ void drawModel(Model_set& m){
     //transparent=true makes the whole plane invisible (and it does not hide other models)
     beginFrame(); //clears the screen if this is the first thing drawn in the frame
     if (m.blank && m.transparent) return;
-    if (m.mesh.vao==0 || m.mesh.indexCount==0) return; //unloaded
+    if (!m.mesh) return; //unloaded
     if (g_camera.dirty) applyProjection();
 
     //The position relative to the camera is calculated in doubles, so far away models do not lose precision
@@ -530,13 +571,14 @@ void drawModel(Model_set& m){
 
     g_pipeline.use();
     gl.UniformMatrix4fv(g_pipeline.uMVP,1,GL_FALSE,mvpf);
-    gl.BindVertexArray(m.mesh.vao);
+    gl.BindVertexArray(m.mesh->vao);
     // Complete the opaque pass for every material before blending any of them.
     auto drawRanges = [&](float lower, float upper) {
         gl.Uniform2f(g_pipeline.uAlphaRange, lower, upper);
         for (const auto& batch : m.batches) {
             const auto& c = batch.color;
-            gl.Uniform3f(g_pipeline.uShade, g_shade[0]*c[0], g_shade[1]*c[1], g_shade[2]*c[2]);
+            gl.Uniform3f(g_pipeline.uShade, g_shade[0]*c[0]*float(m.color[0]/255),
+                         g_shade[1]*c[1]*float(m.color[1]/255), g_shade[2]*c[2]*float(m.color[2]/255));
             gl.Uniform1f(g_pipeline.uSurfaceAlpha, c[3]);
             gl.Uniform1i(g_pipeline.uUseTex, batch.texture ? 1 : 0);
             if (batch.texture) glBindTexture(GL_TEXTURE_2D, batch.texture);
@@ -562,7 +604,9 @@ void drawModel(Model_set& m){
 //A HUD is not a 3D model: it has no vertices of its own, ignores the camera and the depth buffer, and goes through its own
 //pipeline (g_hudPipeline). Coordinates are window pixels with (0,0) at the top-left and y going down, the same as mousePosXY()
 struct Hud_set{
-    GLuint texture=0;             //OpenGL texture id (0 = unloaded)
+    GLuint texture=0;             // image only, shapes use the shared quad directly
+    blue::HudShape shape=blue::HudShape::Image;
+    Color color{255,255,255};
     int imgW=0, imgH=0;           //size of the image in pixels
     double pos[2]={0.0,0.0};      //top-left corner of the image (before the rotation)
     double size[2]={0.0,0.0};     //size in pixels (it starts as the size of the image)
@@ -576,7 +620,7 @@ struct Hud_set{
 void drawHud(Hud_set& h){
     if (!g_glAlive) return;
     beginFrame(); //clears the screen if this is the first thing drawn in the frame
-    if (h.texture==0 || g_hudQuad.vao==0) return; //unloaded
+    if ((h.texture==0 && h.shape==blue::HudShape::Image) || g_hudQuad.vao==0) return; //unloaded
     double w=h.size[0], hgt=h.size[1];
     if (w<=0.0 || hgt<=0.0 || h.opacity<=0.0f) return; //nothing to see
 
@@ -588,6 +632,8 @@ void drawHud(Hud_set& h){
     gl.Uniform2f(g_hudPipeline.uScreen,(float)w_x,(float)w_y);
     gl.Uniform1f(g_hudPipeline.uOpacity,h.opacity);
     gl.Uniform1i(g_hudPipeline.uUseAlpha,h.transparent?1:0);
+    gl.Uniform1i(g_hudPipeline.uShape, static_cast<int>(h.shape));
+    gl.Uniform3f(g_hudPipeline.uTint, float(h.color[0]/255), float(h.color[1]/255), float(h.color[2]/255));
 
     //A HUD is always on top of the 3D scene, filled (even with setWireframe) and blended with what is behind it
     glDisable(GL_DEPTH_TEST);
@@ -624,17 +670,16 @@ public:
 
     void render(){ drawModel(data); }
 
-    //Frees everything the model has in the GPU (texture, VBO, EBO and VAO). Only possible while the OpenGL context exists.
+    //Textures belong to the model. The final owner releases the shared buffers.
     //After this the model is not drawn anymore
     void unload(){
         if (g_glAlive){
             if (!data.textures.empty())
                 glDeleteTextures(static_cast<GLsizei>(data.textures.size()), data.textures.data());
-            destroyMesh(data.mesh);
         }
         data.textures.clear();
         data.batches.clear();
-        data.mesh=Mesh();
+        data.mesh.reset();
     }
 };
 std::vector<std::weak_ptr<Model>> g_models; //every model that was loaded, so quit() can free them
@@ -656,6 +701,7 @@ public:
     void unload(){
         if (g_glAlive && data.texture!=0) glDeleteTextures(1,&data.texture);
         data.texture=0;
+        data.shape=blue::HudShape::Image;
     }
 };
 std::vector<std::weak_ptr<Hud>> g_huds;     //every HUD that was loaded, so quit() can free them
@@ -1052,7 +1098,7 @@ std::string engineGpuName(){
 //If both are empty, it creates a blank 1x1 plane (shade color). With transparent=true that plane is invisible
 //transparent=true makes the alpha channel of the texture count (PNG with transparent areas); false ignores it
 std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string& texture,
-                                       std::array<double,3> pos,const py::object& scale,std::array<double,3> rotation,bool transparent){
+                                       std::array<double,3> pos,const py::object& scale,std::array<double,3> rotation,bool transparent, Color color){
     requireGL();
     auto md=std::make_shared<Model>();
     for (int i=0; i<3; i++) md->data.pos[i]=pos[i];
@@ -1060,21 +1106,23 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
     setScaleFrom(md->data,scale);
     md->data.transparent=transparent;
 
-    if (obj.empty()){
-        if (texture.empty()){
-            //Blank plane: 1x1 square with no texture, drawn with the shade color.
-            //With transparent=true it is invisible (it still exists: it can be moved, scaled, rotated and turned visible later)
-            md->data.blank=true;
-        }else{
-            //Plane mode: the texture is the whole point, so failing to load it is an error
-            //(the plane never needs the texture to repeat, so its edges are clamped)
-            auto& data = md->data;
-            data.textures.emplace_back(0);
-            loadTextureInto(texture, data.textures.back(), data.texW, data.texH, GL_CLAMP_TO_EDGE);
-        }
-        makePlane(md->data);
+    auto& data = md->data;
+    data.color = checkColor(color);
+    auto kind = obj.empty() ? blue::Primitive::Plane : blue::modelPrimitive(obj);
+    if (kind == blue::Primitive::File) {
+        loadModel(obj, data, texture);
     } else {
-        loadModel(obj, md->data, texture);
+        data.blank = obj.empty() && texture.empty();
+        float aspect = 1;
+        if (!texture.empty()) {
+            int w=0, h=0;
+            data.textures.emplace_back(0);
+            loadTextureInto(texture, data.textures.back(), w, h, GL_CLAMP_TO_EDGE);
+            if (obj.empty()) aspect = float(w)/h;
+        }
+        data.mesh = primitiveMesh(kind, aspect);
+        data.batches.push_back({0, static_cast<std::uint32_t>(data.mesh->indexCount),
+                                data.textures.empty() ? 0u : data.textures.front(), {1,1,1,1}});
     }
 
     forgetReleasedModels();
@@ -1086,13 +1134,21 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
 //size = None: the size of the image. rotation: degrees, counterclockwise, around the center
 //transparent=true: the alpha channel of the image counts (PNG with transparent areas); false: the image is drawn opaque
 std::shared_ptr<Hud> engineLoadHud(const std::string& image,std::array<double,2> pos,const std::optional<std::array<double,2>>& size,
-                                   double rotation,double opacity,bool transparent){
+                                   double rotation,double opacity,bool transparent, Color color){
     requireGL();
-    if (image.empty()) throw std::runtime_error("loadHud needs the path of an image");
+    if (image.empty()) throw std::runtime_error("loadHud needs an image path or a shape name");
     const double rot=checkAngle(rotation,"rotation"); //0 to 360, checked before the image is loaded
     auto hud=std::make_shared<Hud>();
     Hud_set& d=hud->data;
-    loadTextureInto(image, d.texture, d.imgW, d.imgH, GL_CLAMP_TO_EDGE);
+    d.color = checkColor(color);
+    const auto preset = blue::hudPrimitive(image);
+    d.shape = preset.shape;
+    if (d.shape == blue::HudShape::Image) {
+        loadTextureInto(image, d.texture, d.imgW, d.imgH, GL_CLAMP_TO_EDGE);
+    } else {
+        d.imgW = preset.width;
+        d.imgH = preset.height;
+    }
 
     d.pos[0]=pos[0]; d.pos[1]=pos[1];
     if (size){
@@ -1242,6 +1298,8 @@ NB_MODULE(BlueEngine,m){
         //Called with a value it sets the transparency (model.transparent(True)), without a value it returns it
         .def("transparent",[](const Model& md){ return md.data.transparent; })
         .def("transparent",[](Model& md,bool on){ md.data.transparent=on; },py::arg("on"))
+        .def("color",[](const Model& md){ return colorTuple(md.data.color); })
+        .def("color",[](Model& md,const Color& rgb){ md.data.color=checkColor(rgb); },py::arg("color"))
         .def("render",&Model::render)
         .def("unload",&Model::unload);
 
@@ -1250,7 +1308,9 @@ NB_MODULE(BlueEngine,m){
           py::arg("pos")=std::make_tuple(0.0,0.0,0.0),
           py::arg("scale")=1.0,
           py::arg("rotation")=std::make_tuple(0.0,0.0,0.0),
-          py::arg("transparent")=false);
+          py::arg("transparent")=false,
+          py::arg("color")=std::make_tuple(255,255,255),
+          "Load a model file or a built-in shape such as cube, sphere or cylinder.");
 
     //HUD: 2D images over the screen. Positions and sizes are in window pixels, (0,0) = top-left corner, y goes down (like mousePosXY)
     py::class_<Hud>(m,"Hud")
@@ -1274,13 +1334,17 @@ NB_MODULE(BlueEngine,m){
         .def("transparent",[](Hud& h,bool on){ h.data.transparent=on; },py::arg("on"))
         .def("move",[](Hud& h,double x,double y){ h.data.pos[0]+=x; h.data.pos[1]+=y; },py::arg("x")=0.0,py::arg("y")=0.0)
         .def("rotate",[](Hud& h,double degrees){ h.data.rot=wrapAngle(h.data.rot+wrapAngle(checkTurn(degrees,"rotate"))); },py::arg("degrees")) //how much to turn: any number, the rotation read stays from 0 to 360
+        .def("color",[](const Hud& h){ return colorTuple(h.data.color); })
+        .def("color",[](Hud& h,const Color& rgb){ h.data.color=checkColor(rgb); },py::arg("color"))
         .def("imageSize",[](const Hud& h){ return std::make_tuple(h.data.imgW,h.data.imgH); }) //size of the image file in pixels
         //render() can also receive the parameters, and they stay changed for the next frames (None = keeps the current one):
         //hud.render(pos=(10,20), size=(64,64), rotation=45, opacity=0.5, transparent=True)
         //They are all checked before anything changes, so a wrong value leaves the HUD as it was and nothing is drawn.
         //As the HUD is drawn right away, the same HUD can be drawn in several places in one frame: icon.render((10,10)); icon.render((80,10))
         .def("render",[](Hud& h,const std::optional<std::array<double,2>>& pos,const std::optional<std::array<double,2>>& size,
-                         const std::optional<double>& rotation,const std::optional<double>& opacity,const std::optional<bool>& transparent){
+                         const std::optional<double>& rotation,const std::optional<double>& opacity,const std::optional<bool>& transparent,
+                         const std::optional<Color>& color){
+                 if (color) checkColor(*color);
                  if (size && (!(size->at(0)>=0.0) || !(size->at(1)>=0.0))) throw py::value_error("The size of a HUD cannot be negative");
                  std::optional<double> rot;
                  if (rotation) rot=checkAngle(*rotation,"rotation");
@@ -1289,9 +1353,10 @@ NB_MODULE(BlueEngine,m){
                  if (rot) h.data.rot=*rot;
                  if (opacity) h.data.opacity=(float)std::min(1.0,std::max(0.0,*opacity));
                  if (transparent) h.data.transparent=*transparent;
+                 if (color) h.data.color=*color;
                  h.render(); },
              py::arg("pos")=py::none(),py::arg("size")=py::none(),py::arg("rotation")=py::none(),
-             py::arg("opacity")=py::none(),py::arg("transparent")=py::none())
+             py::arg("opacity")=py::none(),py::arg("transparent")=py::none(),py::arg("color")=py::none())
         .def("unload",&Hud::unload);
 
     m.def("loadHud",&engineLoadHud,
@@ -1301,5 +1366,6 @@ NB_MODULE(BlueEngine,m){
           py::arg("rotation")=0.0,
           py::arg("opacity")=1.0,
           py::arg("transparent")=true,
-          "loadHud(image, pos=(0,0), size=None, rotation=0, opacity=1, transparent=True): a 2D image drawn over the screen with hud.render(). rotation: 0 to 360, counterclockwise");
+          py::arg("color")=std::make_tuple(255,255,255),
+          "Load an image or a HUD shape such as circle, square or triangle. Position and size are in pixels.");
 }

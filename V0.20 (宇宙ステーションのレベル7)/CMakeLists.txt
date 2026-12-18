@@ -48,7 +48,7 @@ else()
 endif()
 
 include(cmake/AudioCodecs.cmake)
-set(ENGINE_SOURCES BlueEngine.cpp src/Audio.cpp src/AudioDecode.cpp src/Gpu.cpp src/Obj.cpp src/Scene.cpp src/Image.cpp src/Container.cpp src/Png.cpp src/Jpeg.cpp)
+set(ENGINE_SOURCES BlueEngine.cpp src/Audio.cpp src/AudioDecode.cpp src/Gpu.cpp src/Obj.cpp src/Primitives.cpp src/Scene.cpp src/Image.cpp src/Container.cpp src/Png.cpp src/Jpeg.cpp)
 if(BLUEENGINE_STABLE_ABI)
     nanobind_add_module(BlueEngine NB_STATIC STABLE_ABI ${ENGINE_SOURCES})
 else()

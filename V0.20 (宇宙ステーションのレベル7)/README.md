@@ -38,6 +38,60 @@ finally:
 - `flip()` accumulates SDL input in C++ and measures frame time after the frame limiter. Only an explicit call to `_pollRaw()` constructs a Python list of event tuples. The first frame uses 1/60 second and subsequent deltas are capped at 0.1 seconds.
 - `src/Gpu.cpp` implements Linux PCI discovery, PRIME selection and restoration of the previous environment. Select a GPU with `setGPU(index)` before `start()`. Use `gpuName()` after startup to check the renderer.
 
+## Built-in shapes
+
+After `start()`, pass a shape name to `loadModel` or `loadHud`. Both return the same objects as their file-based counterparts. The following example runs without any asset files.
+
+```python
+import BlueEngine as be
+
+be.start(960, 540, "Built-in shapes")
+try:
+    cube = be.loadModel("cube", scale=2, rotation=(25, 35, 0), color=(64, 155, 255))
+    dot = be.loadHud("circle", pos=(24, 24), size=(48, 48), color=(255, 185, 60))
+    while be.running():
+        if be.keyPressed("escape"):
+            break
+        cube.rotate(y=45 * be.deltaTime())
+        cube.render()
+        dot.render()
+        be.flip()
+finally:
+    be.quit()
+```
+
+### 3D models
+
+| Name | Dimensions at scale 1 |
+| --- | --- |
+| `cube` or `box` | Unit cube. Use `scale=(2, 1, 3)` for a rectangular box. |
+| `sphere` | Diameter 1 |
+| `cylinder`, `cone` | Diameter 1, height 1, vertical Y axis |
+| `pyramid` | Square base with side 1, height 1 |
+| `capsule` | Diameter 0.5, total height 1 along Y |
+| `torus` | Outer diameter 1, tube diameter 0.25, ring in the XZ plane |
+| `plane`, `quad` or `square` | Unit square in the XY plane |
+| `circle`, `triangle` | Flat shapes in a unit square in the XY plane |
+
+Models are centered on the origin. Use `pos`, `scale` and `rotation` as usual. A cube viewed straight on looks square. Rotate it or call `be.setWireframe(True)` to inspect its triangles. The renderer remains unlit. Instances of the same shape share the GPU mesh while keeping independent colors, textures and transforms.
+
+Every shape has UV coordinates. For example, `be.loadModel("cube", texture="brick.png")` maps the entire image onto each face. An explicit primitive texture must exist. `be.loadModel("plane", texture="photo.jpg")` fits the image into a square. `be.loadModel(texture="photo.jpg")` retains the image's aspect ratio. The original blank `be.loadModel()` still becomes invisible with `transparent=True`.
+
+### HUD shapes
+
+| Name | Default size in pixels |
+| --- | --- |
+| `circle`, `ring`, `square`, `triangle`, `diamond` | 64 × 64 |
+| `rectangle` or `rect`, `ellipse` | 128 × 64 |
+
+`pos=(x, y)` places the top-left corner of the bounding box. `size=(width, height)` controls the final dimensions. Keep both dimensions equal for a round circle. `imageSize()` returns the default size. The GPU calculates the shape at its displayed size, including when rotated. The mask remains visible with `transparent=False`. Use `opacity` to fade the whole shape. Draw the HUD after the 3D models.
+
+### Color and file paths
+
+Both loaders take an optional `color=(r, g, b)` with values from 0 to 255. White is the default. Read it with `.color()` and change it with `.color((255, 80, 0))`. A HUD also accepts `hud.render(color=(0, 220, 140))`, which keeps the new color. Color multiplies texture and material colors. The global `setShade` still applies to 3D models only.
+
+Only the bare names above select built-in shapes, ignoring ASCII case. File paths such as `cube.obj`, `circle.png` and `assets/cube.glb` use the file loaders. For a file named exactly `cube` or `circle` in the working directory, pass `./cube` or `./circle`.
+
 ## Load static models and textures
 
 Use `loadModel()` after `start()`. Its first argument keeps the name `obj` for compatibility and accepts any supported model path. The filename extension selects the importer. For Blender, export a GLB with UVs and base color textures to keep the scene in one file.
@@ -147,6 +201,7 @@ python3.12 -m pip install nanobind==3.1.0
 bash Build.sh
 python3.12 -I -S smoke.py
 python3.12 -I -S tests/formats.py
+python3.12 -I -S tests/primitives.py
 python3.12 -I -S tests/audio.py
 ```
 

@@ -96,6 +96,11 @@ jobs:
           c++ -std=c++17 -O1 -Wall -Wextra -g -fsanitize=address,undefined -fno-omit-frame-pointer \
             tests/assets.cpp src/{Image,Jpeg,Png,Obj,Container}.cpp -lz -lturbojpeg -lwebp -o "$RUNNER_TEMP/assets"
           UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/assets" "$RUNNER_TEMP"
+      - name: Check primitive winding, closed edges and UVs
+        run: |
+          c++ -std=c++17 -O1 -Wall -Wextra -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tests/primitives.cpp src/Primitives.cpp -o "$RUNNER_TEMP/primitives"
+          UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/primitives"
       - name: Check out libjpeg-turbo 3.2.2
         uses: actions/checkout@v6
         with:
@@ -146,6 +151,7 @@ jobs:
           for v in 3.11 3.12 3.13 3.14 3.15; do
             xvfb-run -a python$v -I -S -u -X faulthandler smoke.py --events
             xvfb-run -a python$v -I -S -u -X faulthandler tests/formats.py
+            xvfb-run -a python$v -I -S -u -X faulthandler tests/primitives.py
           done
           cd Compilations
           sha256sum -c SHA256SUMS
