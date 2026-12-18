@@ -205,7 +205,7 @@ finally:
     be.quit()
 ```
 
-Submit all 3D objects before drawing the HUD. The first HUD draw or `flip()` completes the 3D passes. Calls to `render()` capture transforms and keep their assets alive for that view. Changing cameras or calling `renderScene()` explicitly ends the current batch. Use `renderScene()` before reading the OpenGL framebuffer. Shadows are shared within each batch. The HUD always uses its own unlit shader.
+Submit all 3D objects before drawing the HUD. The first visible HUD draw or `flip()` completes the 3D passes. A fully transparent or offscreen HUD can be skipped without closing a batch. Calls to `render()` capture transforms and keep their assets alive for that view. Changing cameras or calling `renderScene()` explicitly ends the current batch. Use `renderScene()` before reading the OpenGL framebuffer. Shadows are shared within each batch. The HUD always uses its own unlit shader.
 
 ### Edit lighting.txt
 
@@ -221,6 +221,10 @@ At startup the engine reads `lighting.txt` from the current working directory if
 | `normal_strength` | Tangent-space XY multiplier from 0 to 8. |
 | `shadow_size`, `shadow_distance` | Map width in texels, a power of two from 128 to 4096, and half-width of camera-centered coverage from 0.1 to 5000 world units. Shadows fade near the boundary. |
 | `shadow_filter`, `shadow_bias`, `shadow_strength` | PCF radius 0, 1 or 2, depth bias from 0 to 16 and direct-light attenuation from 0 to 1. |
+
+The renderer tests each submitted mesh against the camera and light volumes independently. An object outside the camera can still cast shadows. For unchanged light passes, the engine reuses the previous map. It checks camera position, lighting settings, the ordered list of casters, material and mesh revisions, pose, transparency, color and shade. Rotating the camera in place can reuse the map. An animated caster or moving the camera generally requires another light pass. Keep persistent models loaded across frames and avoid reloading identical lighting settings in the game loop.
+
+With shadows enabled and `indirect = 0`, the light pass needs only depth. At 2048 × 2048 this avoids allocating 24 MiB of color and normal attachments. Fully opaque batches also skip the alpha discard in the shader. Effects and quality settings stay enabled by default.
 
 For a lower GPU cost start with `shadow_size = 1024`, `shadow_filter = 1` and `indirect = 0`. Setting both `shadows = false` and `indirect = 0` skips the light pass.
 
@@ -482,7 +486,7 @@ Use a `Playback` to control one instance or pass the `Sound` to control all its 
 
 The SDL2 output opens on the first play. Loading and playback also work without a window. The mixer runs independently of `flip()` and supports up to 64 simultaneous instances, including paused ones. A further play raises `RuntimeError` until a channel becomes free. Completed handles cannot affect subsequent plays. `quit()` closes the device, stops all playback and resets master volume. Loaded sounds remain reusable until unloaded or released.
 
-Files are decoded into memory at their original sample rate. The limits per sound are 128 MiB encoded and 256 MiB of float PCM. For example, a stereo track at 48 kHz uses about 22 MiB per minute. The mixer converts to 48 kHz stereo and clips the sum to the output range. Lower the master volume when layering many loud sounds. Ogg Opus, AAC and streaming are outside this build.
+Files are decoded into memory at their original sample rate. The limits per sound are 128 MiB encoded and 256 MiB of float PCM. For example, a stereo track at 48 kHz uses about 22 MiB per minute. The mixer converts to 48 kHz stereo and clips the sum to the output range. Source audio at 48 kHz skips interpolation. Muted sounds still advance and finish on schedule. Lower the master volume when layering many loud sounds. Ogg Opus, AAC and streaming are outside this build.
 
 ## Build
 
