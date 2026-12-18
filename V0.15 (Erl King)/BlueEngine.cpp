@@ -1,5 +1,6 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <cstdint>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/shared_ptr.h>
@@ -9,8 +10,8 @@ namespace py = nanobind;
 
 // The arrays produced by main.py are NumPy-owned, CPU-resident and contiguous.
 using FloatDataArray = py::ndarray<float, py::numpy, py::ndim<1>, py::c_contig, py::device::cpu>;
-using IndexDataArray = py::ndarray<uint32_t, py::numpy, py::ndim<1>, py::c_contig, py::device::cpu>;
-using RGBAImageArray = py::ndarray<uint8_t, py::numpy, py::shape<-1, -1, 4>, py::c_contig, py::device::cpu>;
+using IndexDataArray = py::ndarray<std::uint32_t, py::numpy, py::ndim<1>, py::c_contig, py::device::cpu>;
+using RGBAImageArray = py::ndarray<std::uint8_t, py::numpy, py::shape<-1, -1, 4>, py::c_contig, py::device::cpu>;
 
 
 #include <SDL2/SDL.h>
