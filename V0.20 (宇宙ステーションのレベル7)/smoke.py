@@ -145,6 +145,57 @@ def check_events(be):
     be.flip()
     assert not be.keyPressed("w") and not be.mouseBTPressed(3)
     assert be.mouseScroll() == be.mousePos() == (0, 0)
+    # Exercise both shortcuts on a fixed window.
+    assert be.windowMode() == "windowed" and not be.windowResizable()
+    push(0x300, 12, 1, 68)  # F11
+    be.flip()
+    assert be.windowMode() == "fullscreen"
+    push(0x300, 12, 257, 68)
+    be.flip()
+    assert be.windowMode() == "fullscreen"
+    push(0x300, 12, 1, 40, 13, 0x100)  # Alt+Enter
+    be.flip()
+    assert be.windowMode() == "windowed" and be.windowSize() == (80, 60)
+    assert not be.windowResizable()
+    be.windowLimits((120, 90), (640, 480))
+    be.windowAspect(4/3)
+    be.windowSize(320, 200)
+    assert be.windowSize() == (320, 240)
+    be.windowAspect()
+    be.windowLimits()
+    be.windowBordered(False)
+    assert not be.windowBordered()
+    be.windowResizable(True)
+    assert be.windowResizable()
+    be.windowResizable(False)
+    be.windowBordered(True)
+    be.windowCenter()
+    assert len(be.windowPosition()) == 2
+    assert 0 <= be.windowMonitor() < be.monitorCount()
+    for func, args in [(be.windowSize, (0, 1)), (be.windowAspect, (-2,)),
+                       (be.windowMonitor, (be.monitorCount(),)), (be.windowOpacity, (1.1,)),
+                       (be.windowMode, ("exclusive", 1, 1)), (be.windowMode, ("unknown",))]:
+        try:
+            func(*args)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(args)
+        assert be.windowMode() == "windowed"
+    be.windowMode("borderless")
+    assert be.windowMode() == "borderless"
+    be.toggleFullscreen()
+    assert be.windowSize() == (320, 240)
+    be.toggleFullscreen()
+    assert be.windowMode() == "borderless"
+    if be.displayModes():
+        be.windowMode("exclusive", *be.displayModes()[0])
+        assert be.windowMode() == "exclusive"
+    be.windowMode("fullscreen")
+    be.windowMode("windowed")
+    be.flip()
+    assert be.windowSize() == (320, 240) and not be.windowResizable()
+    print("WINDOW_OK", sys.version.split()[0], be.displayModes()[:1])
     push(0x100)  # SDL_QUIT
     be.flip()
     assert not be.running()
@@ -197,8 +248,16 @@ with tempfile.TemporaryDirectory() as tmp:
     be.start(80, 60, "Restart")
     assert be.running() and be.deltaTime() == 1 / 60
     if "--events" in sys.argv:
+        be.windowIcon(str(jpg))
         check_events(be)
     be.quit()
     be.quit()
+    if "--events" in sys.argv:
+        for mode in ("fullscreen", "borderless"):
+            be.start(320, 240, mode=mode)
+            assert be.windowMode() == mode
+            be.toggleFullscreen()
+            assert be.windowSize() == (320, 240)
+            be.quit()
     assert "PIL" not in sys.modules and "numpy" not in sys.modules
     print("RENDER_OK", sys.version.split()[0], name, center, corner)

@@ -27,7 +27,7 @@ endif()
 
 find_package(nanobind CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2>=2.0.16)
 find_package(OpenGL REQUIRED)
 find_package(Threads REQUIRED)
 

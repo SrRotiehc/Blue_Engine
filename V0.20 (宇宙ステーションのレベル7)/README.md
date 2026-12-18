@@ -30,6 +30,53 @@ finally:
     be.quit()
 ```
 
+## Window controls
+
+`resizable` controls manual resizing only. F11, Alt+Enter and `toggleFullscreen()` work with fixed and resizable windows. They return to the saved window position, size and borders, then reuse the last fullscreen mode. The initial shortcut selects desktop fullscreen.
+
+```python
+import BlueEngine as be
+
+be.start(960, 540, "Game", resizable=False, mode="fullscreen", monitor=0)
+try:
+    while be.running():
+        if be.keyPressed("1"):
+            be.windowMode("windowed")
+        if be.keyPressed("2"):
+            be.windowMode("fullscreen")
+        if be.keyPressed("3"):
+            be.windowMode("borderless")
+        if be.keyPressed("4"):
+            be.windowMode("exclusive")
+        be.flip()
+finally:
+    be.quit()
+```
+
+| Mode | Behavior |
+| --- | --- |
+| `windowed` (default) | Ordinary window. Use `bordered=False` for a smaller undecorated window or `maximized=True` to start maximized. |
+| `fullscreen` | SDL desktop fullscreen at the current desktop resolution. |
+| `borderless` | Undecorated regular window sized to the monitor bounds. Panels and placement follow desktop policy. |
+| `exclusive` | Requests an SDL fullscreen display mode. At startup supply a supported width and height and optionally `refresh=144` in Hz. At runtime `windowMode("exclusive")` uses desktop dimensions. |
+
+Call `windowMode()` to read the selected mode. `monitorCount()` returns the number of displays. Indices start at zero. `displayModes()` lists (width, height, Hz) tuples for the current display, or pass a monitor index. A refresh of zero uses the default. For example, use `be.windowMode("exclusive", 1920, 1080, 144)` only when listed. Unsupported combinations raise ValueError. Startup defaults remain 1600 by 800, "Blue Engine", fixed, bordered, monitor 0.
+
+| Call | Effect |
+| --- | --- |
+| `windowSize(960, 540)` | Resize even a fixed window or request a supported exclusive resolution. Desktop modes follow the monitor. |
+| `windowPosition(40, 80)`, `windowCenter()` | Move or center a window in windowed mode. |
+| `windowMonitor(1)` | Move to another display. Returning from fullscreen restores the original window location. |
+| `windowBordered(False)`, `windowResizable(True)` | Change the windowed preferences, including while fullscreen. |
+| `windowLimits((320, 180), (1920, 1080))` | Set minimum and maximum window dimensions. Call without arguments to reset. |
+| `windowAspect(16/9)` | Fit height to width within the limits on windowed resize. Call without arguments to unlock. |
+| `windowMaximize()`, `windowMinimize()`, `windowRestore()` | Request a window state change. Maximization requires windowed mode. |
+| `windowHide()`, `windowShow()`, `windowFocus()` | Hide, show or raise the window. |
+| `windowTitle("Game")`, `windowIcon("icon.png")` | Set title and icon using the engine image loader. |
+| `windowAlwaysOnTop(True)`, `windowOpacity(0.85)` | Request topmost placement or uniform opacity from 0 to 1. This applies to the entire window, including the HUD. |
+
+Read size, position, monitor, border and resize preferences or opacity by calling the same function without arguments. SDL2 2.0.16 or newer is required. Compositors, particularly Wayland, may ignore placement, focus, icon, stacking or maximization requests and emulate exclusive fullscreen. Opacity can raise RuntimeError on unsupported backends. Per-pixel desktop transparency is unavailable.
+
 ## What changed
 
 - `src/Obj.cpp` reads OBJ positions, UVs and faces into interleaved float vertices and 32-bit indices. It preserves UV seams, negative indices, polygon fans and repeat wrapping for tiled UVs. The native reader now associates faces with their MTL materials.

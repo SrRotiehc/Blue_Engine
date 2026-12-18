@@ -1,6 +1,7 @@
 #include <nanobind/nanobind.h>
 #include "src/Primitives.h"
 #include "src/Audio.h"
+#include "src/Window.h"
 #include "src/Gpu.h"
 #include <bitset>
 #include <cctype>
@@ -144,7 +145,7 @@ float g_shade[3]={1.0f,1.0f,1.0f};     //global shade color
 bool g_wireframe=false;
 std::array<double,3> g_windowColor={0.0,0.0,0.0}; //background color (0-255), changed with windowColor
 bool g_frameStarted=false;             //the screen was already cleared for the frame that is being drawn
-bool g_resizable=false;                //start was called with resizable=true
+blue::Window win;
 
 //Clears the screen with the window color. The python script never has to do it: it happens by itself once per frame,
 //at the first render() of the frame (or at flip() if nothing was drawn, so the window still shows its color).
@@ -827,11 +828,16 @@ void makeHudQuad(){
 }
 
 //Creates the window and the OpenGL context (3.3 core: there is no fixed pipeline, everything goes through the shaders)
-//resizable=true: the player can resize the window, and F11 or Alt+Enter switch fullscreen on and off
-void engineInit(int width,int height,const std::string& title,bool resizable){
+void engineInit(int width,int height,const std::string& title,bool resizable,
+                const std::string& mode="windowed",int monitor=0,bool maximized=false,
+                bool bordered=true,int refresh=0){
     if (g_glAlive) throw std::runtime_error("BlueEngine.start was already called");
     w_x=width; w_y=height;
-    g_resizable=resizable;
+    blue::Window::validate({width,height});
+    if (maximized && mode!="windowed") throw py::value_error("Maximize requires windowed mode");
+    win={};
+    win.resizable=resizable;
+    win.bordered=bordered;
     g_frameStarted=false;
 
     if (SDL_Init(SDL_INIT_VIDEO)!=0) throw std::runtime_error(std::string("SDL error: ")+SDL_GetError());
@@ -841,8 +847,14 @@ void engineInit(int width,int height,const std::string& title,bool resizable){
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,24); //Depth buffer for 3D
 
     try{
-        g_window=SDL_CreateWindow(title.c_str(),SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,w_x,w_y,SDL_WINDOW_OPENGL|SDL_WINDOW_SHOWN|(resizable?SDL_WINDOW_RESIZABLE:0));
+        blue::Window::bounds(monitor);
+        auto center=SDL_WINDOWPOS_CENTERED_DISPLAY(monitor);
+        g_window=SDL_CreateWindow(title.c_str(),center,center,w_x,w_y,SDL_WINDOW_OPENGL|SDL_WINDOW_SHOWN|
+                                 (resizable?SDL_WINDOW_RESIZABLE:0)|(bordered?0:SDL_WINDOW_BORDERLESS)|
+                                 (maximized?SDL_WINDOW_MAXIMIZED:0));
         if (!g_window) throw std::runtime_error(std::string("Window error: ")+SDL_GetError());
+        win.handle=g_window;
+        win.change(mode,{mode=="exclusive"?width:0,mode=="exclusive"?height:0,refresh},monitor);
         g_context=SDL_GL_CreateContext(g_window);
         if (!g_context) throw std::runtime_error(std::string("Context error (OpenGL 3.3 is required): ")+SDL_GetError());
         applyFrameSettings(); //Vsync, unless setFPS was used
@@ -880,18 +892,16 @@ void engineQuit(){
     g_pipeline.destroy();
     g_glAlive=false;
     g_frameStarted=false;
-    g_resizable=false;
+    win={};
     if (g_window) {
         destroyWindow();
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }
 }
 
-//Switches between the window and the fullscreen (the desktop resolution is kept, so there is no screen flicker)
 void toggleFullscreen(){
-    if (!g_window) return;
-    bool full=(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;
-    SDL_SetWindowFullscreen(g_window,full?0:SDL_WINDOW_FULLSCREEN_DESKTOP);
+    win.toggle();
+    updateWindowSize();
 }
 
 // Only the optional _pollRaw() compatibility call constructs Python event tuples.
@@ -925,7 +935,7 @@ void pollEvents(FrameInput* input, py::list* raw) {
                 const auto& key = event.key.keysym;
                 bool altEnter = key.scancode == SDL_SCANCODE_RETURN && (key.mod & KMOD_ALT);
                 if (!event.key.repeat) {
-                    if (g_resizable && (key.scancode == SDL_SCANCODE_F11 || altEnter)) toggleFullscreen();
+                    if (g_window && (key.scancode == SDL_SCANCODE_F11 || altEnter)) toggleFullscreen();
                     if (input && unsigned(key.scancode) < SDL_NUM_SCANCODES) input->keys.set(key.scancode);
                 }
                 emit("keydown", key.scancode, event.key.repeat);
@@ -933,7 +943,10 @@ void pollEvents(FrameInput* input, py::list* raw) {
             }
             case SDL_KEYUP: emit("keyup", event.key.keysym.scancode, 0); break;
             case SDL_WINDOWEVENT:
-                if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) updateWindowSize();
+                if (g_window && event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+                    win.resized();
+                    updateWindowSize();
+                }
                 break;
             case SDL_MOUSEMOTION:
                 if (input) { input->x += event.motion.xrel; input->y += event.motion.yrel; }
@@ -1236,11 +1249,14 @@ NB_MODULE(BlueEngine,m){
     m.doc()="BlueEngine: window, input, camera, models and audio controlled from Python";
     py::module_::import_("atexit").attr("register")(py::cpp_function(&engineQuit));
 
-    m.def("start", [](int w, int h, const std::string& title, bool resizable) {
-        engineInit(w, h, title, resizable);
+    m.def("start", [](int w, int h, const std::string& title, bool resizable,
+                       const std::string& mode,int monitor,bool maximized,bool bordered,int refresh) {
+        engineInit(w,h,title,resizable,mode,monitor,maximized,bordered,refresh);
         frame = {};
         updateFrame(true);
-    }, py::arg("width")=1600, py::arg("height")=800, py::arg("title")="Blue Engine", py::arg("resizable")=false);
+    }, py::arg("width")=1600, py::arg("height")=800, py::arg("title")="Blue Engine", py::arg("resizable")=false,
+       py::arg("mode")="windowed",py::arg("monitor")=0,py::arg("maximized")=false,
+       py::arg("bordered")=true,py::arg("refresh")=0);
     m.def("quit", []() { frame.stopped = true; engineQuit(); });
     m.def("stop", []() { frame.stopped = true; });
     m.def("running", []() { return !frame.stopped; });
@@ -1265,8 +1281,100 @@ NB_MODULE(BlueEngine,m){
     m.def("getMasterVolume", &audio::getMasterVolume);
 
     // Low-level entry points kept for existing games.
-    m.def("_start",&engineInit,py::arg("width"),py::arg("height"),py::arg("title"),py::arg("resizable")=false);
+    m.def("_start",[](int w,int h,const std::string& t,bool r){ engineInit(w,h,t,r); },py::arg("width"),py::arg("height"),py::arg("title"),py::arg("resizable")=false);
     m.def("_quit",&engineQuit);
+    using Pair=blue::Window::Pair;
+    using Mode=blue::Window::Mode;
+    m.def("windowMode",[](){ requireGL(); return win.mode; });
+    m.def("windowMode",[](const std::string& mode, int width, int height, int refresh){
+        requireGL();
+        win.change(mode,{width,height,refresh});
+        updateWindowSize();
+    },py::arg("mode"),py::arg("width")=0,py::arg("height")=0,py::arg("refresh")=0);
+    m.def("toggleFullscreen",[](){ requireGL(); toggleFullscreen(); });
+    m.def("windowSize",[](){ requireGL(); auto p=win.size(); return py::make_tuple(p[0],p[1]); });
+    m.def("windowSize",[](int width,int height){
+        requireGL();
+        blue::Window::validate({width,height});
+        if (win.mode=="exclusive") win.change("exclusive",{width,height,0});
+        else {
+            win.windowed();
+            auto p=win.fit({width,height});
+            SDL_SetWindowSize(g_window,p[0],p[1]);
+        }
+        updateWindowSize();
+    },py::arg("width"),py::arg("height"));
+    m.def("windowPosition",[](){ requireGL(); auto p=win.position(); return py::make_tuple(p[0],p[1]); });
+    m.def("windowPosition",[](int x,int y){
+        requireGL(); win.windowed(); SDL_SetWindowPosition(g_window,x,y);
+    },py::arg("x"),py::arg("y"));
+    m.def("windowCenter",[](){
+        requireGL(); win.windowed();
+        auto center=SDL_WINDOWPOS_CENTERED_DISPLAY(win.monitor());
+        SDL_SetWindowPosition(g_window,center,center);
+    });
+    m.def("monitorCount",[](){ requireGL(); int n=SDL_GetNumVideoDisplays(); blue::Window::check(n); return n; });
+    m.def("displayModes",[](int monitor){
+        requireGL();
+        py::list result;
+        for (auto m:blue::Window::modes(monitor==-1 ? win.monitor() : monitor))
+            result.append(py::make_tuple(m[0],m[1],m[2]));
+        return result;
+    },py::arg("monitor")=-1);
+    m.def("windowMonitor",[](){ requireGL(); return win.monitor(); });
+    m.def("windowMonitor",[](int index){
+        requireGL();
+        blue::Window::bounds(index);
+        if (win.mode=="windowed") {
+            auto center=SDL_WINDOWPOS_CENTERED_DISPLAY(index);
+            SDL_SetWindowPosition(g_window,center,center);
+        } else {
+            win.change(win.mode,win.mode=="exclusive" ? win.exclusive : Mode{},index);
+            updateWindowSize();
+        }
+    },py::arg("index"));
+    m.def("windowLimits",[](Pair minimum,Pair maximum){
+        requireGL(); win.limits(minimum,maximum,win.ratio); updateWindowSize();
+    },py::arg("minimum")=Pair{1,1},py::arg("maximum")=Pair{16384,16384});
+    m.def("windowAspect",[](double ratio){
+        requireGL(); win.limits(win.minimum,win.maximum,ratio); updateWindowSize();
+    },py::arg("ratio")=0.);
+    m.def("windowResizable",[](){ requireGL(); return win.resizable; });
+    m.def("windowResizable",[](bool on){
+        requireGL(); win.resizable=on;
+        if (win.mode=="windowed") SDL_SetWindowResizable(g_window,SDL_bool(on));
+    },py::arg("on"));
+    m.def("windowBordered",[](){ requireGL(); return win.bordered; });
+    m.def("windowBordered",[](bool on){
+        requireGL(); win.bordered=on;
+        if (win.mode=="windowed") SDL_SetWindowBordered(g_window,SDL_bool(on));
+    },py::arg("on"));
+    m.def("windowOpacity",[](){
+        requireGL(); float f=1; blue::Window::check(SDL_GetWindowOpacity(g_window,&f)); return f;
+    });
+    m.def("windowOpacity",[](double value){
+        requireGL();
+        if (!(value>=0 && value<=1)) throw py::value_error("Opacity must be in 0..1");
+        blue::Window::check(SDL_SetWindowOpacity(g_window,float(value)));
+    },py::arg("value"));
+    m.def("windowAlwaysOnTop",[](bool on){
+        requireGL(); SDL_SetWindowAlwaysOnTop(g_window,SDL_bool(on));
+    },py::arg("on"));
+    m.def("windowIcon",[](const std::string& path){
+        requireGL();
+        auto image=blue::loadImage(path,4096);
+        auto surface=SDL_CreateRGBSurfaceWithFormatFrom(image.rgba.data(),image.width,image.height,32,
+                                                       image.width*4,SDL_PIXELFORMAT_RGBA32);
+        if (!surface) throw std::runtime_error(SDL_GetError());
+        SDL_SetWindowIcon(g_window,surface);
+        SDL_FreeSurface(surface);
+    },py::arg("path"));
+    m.def("windowMaximize",[](){ requireGL(); win.windowed(); SDL_MaximizeWindow(g_window); updateWindowSize(); });
+    m.def("windowMinimize",[](){ requireGL(); SDL_MinimizeWindow(g_window); });
+    m.def("windowRestore",[](){ requireGL(); SDL_RestoreWindow(g_window); updateWindowSize(); });
+    m.def("windowShow",[](){ requireGL(); SDL_ShowWindow(g_window); });
+    m.def("windowHide",[](){ requireGL(); SDL_HideWindow(g_window); });
+    m.def("windowFocus",[](){ requireGL(); SDL_RaiseWindow(g_window); });
     m.def("windowTitle",[](const std::string& t){ requireGL(); SDL_SetWindowTitle(g_window,t.c_str()); });
     m.def("windowColor",&engineWindowColor,py::arg("color")=std::make_tuple(0.0,0.0,0.0),
           "windowColor((r,g,b)): color of the window background (0-255); the screen is cleared with it automatically");
