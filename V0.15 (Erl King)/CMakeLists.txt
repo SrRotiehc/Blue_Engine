@@ -6,11 +6,11 @@ set(BLUEENGINE_PYTHON_TARGET "3.11" CACHE STRING
 set_property(CACHE BLUEENGINE_PYTHON_TARGET PROPERTY STRINGS "3.11" "3.12")
 
 if(BLUEENGINE_PYTHON_TARGET STREQUAL "3.11")
-    find_package(Python 3.11 EXACT REQUIRED
+    find_package(Python 3.11 REQUIRED
         COMPONENTS Interpreter Development.Module)
     set(BLUEENGINE_STABLE_ABI OFF)
 elseif(BLUEENGINE_PYTHON_TARGET STREQUAL "3.12")
-    find_package(Python 3.12 EXACT REQUIRED
+    find_package(Python 3.12 REQUIRED
         COMPONENTS Interpreter Development.Module
         OPTIONAL_COMPONENTS Development.SABIModule)
     if(NOT Python_Development.SABIModule_FOUND)
