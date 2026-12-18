@@ -225,7 +225,81 @@ def check_events(be):
     print("INPUT_OK")
 
 
+def check_lighting(tmp):
+    # Compare actual pixels, including a receiver submitted before the caster.
+    gl = ctypes.CDLL("libGL.so.1")
+    be.start(160, 120)
+    try:
+        wall = be.loadModel("plane", scale=7, color=(160, 160, 160))
+        box = be.loadModel("cube", pos=(0, 0, 1.2))
+        def sample(model, x=80, caster=False):
+            model.render()
+            if caster:
+                box.render()
+            be.renderScene()
+            result = pixel(x, 60)
+            assert gl.glGetError() == 0
+            be.flip()
+            return result
+        default = sample(wall)
+        assert max(default) > 50 and default != (160, 160, 160), default
+        settings = Path(tmp)/"sun.txt"
+        def configure(extra=""):
+            settings.write_text("sun_direction = 1 0 1\nshadow_size = 512\nshadow_distance = 8\n"
+                                "ambient = 0.12\nspecular = 0\n"+extra)
+            be.loadLighting(str(settings))
+        configure("indirect = 0\n")
+        lit = sample(wall, 55)
+        shadow = sample(wall, 55, True)
+        assert lit[0] > shadow[0]+40, (lit, shadow)
+        box.castShadow(False)
+        assert sample(wall, 55, True) == lit
+        box.castShadow(True)
+        wall.receiveShadow(False)
+        assert sample(wall, 55, True) == lit
+        wall.receiveShadow(True)
+        configure("shadows = false\nindirect = 0\n")
+        assert sample(wall, 55, True) == lit
+        # A tangent-space normal tilted away from the sun.
+        path = Path(tmp)/"normal.tga"
+        path.write_bytes(bytes([0,0,2])+bytes(9)+bytes([1,0,1,0,24,32,170,128,8]))
+        tilted = be.loadModel("plane", normalMap=str(path), scale=7, color=(160,160,160))
+        mapped = sample(tilted)
+        assert mapped[0]+40 < lit[0], (mapped, lit)
+        configure("normal_maps = false\nindirect = 0\n")
+        assert sample(tilted) == lit
+        obj = Path(tmp)/"vertex.obj"
+        obj.write_text("v -2 -2 0\nv 2 -2 0\nv 0 2 0\nvn -1 0 0.25\nf 1//1 2//1 3//-1\n")
+        assert sample(be.loadModel(str(obj)))[0] < lit[0]-30
+        for bad in ("shadow_size = 300", "ambient = nan", "sun_direction = 0 0 0", "unknown = 1"):
+            settings.write_text(bad)
+            try:
+                be.loadLighting(str(settings))
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(bad)
+            assert sample(tilted) == lit
+        # Internal resolution survives all four SDL modes.
+        be.setResolution(96, 54)
+        tile = be.loadHud("square", pos=(44,23), size=(8,8), color=(21,59,211))
+        for mode in ("fullscreen", "borderless", "exclusive", "windowed"):
+            be.windowMode(mode)
+            wall.render()
+            tile.render()
+            assert be.resolution() == (96,54) and pixel(48,27)==(21,59,211)
+            be.flip()
+            assert gl.glGetError()==0
+        be.setResolution()
+        assert be.resolution()==(160,120)
+        print("LIGHTING_OK", sys.version.split()[0], default, lit, shadow, mapped)
+    finally:
+        be.quit()
+
+
 with tempfile.TemporaryDirectory() as tmp:
+    if "--events" in sys.argv:
+        check_lighting(tmp)
     obj = Path(tmp) / "triangle.obj"
     obj.write_text("v -1 -1 0\nv 1 -1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0.5 1\nf 1/1 2/2 3/3\n")
     tex = Path(tmp) / "texture.png"
@@ -233,6 +307,7 @@ with tempfile.TemporaryDirectory() as tmp:
     jpg = Path(tmp) / "photo.jpg"
     jpg.write_bytes(JPEG)
     be.start(160, 120, "BlueEngine test")
+    be.setLighting(False)  # Reference colors for texture and geometry tests.
     try:
         be.ver()
         assert be.running() and be.gpuName()

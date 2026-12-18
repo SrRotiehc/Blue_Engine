@@ -25,7 +25,7 @@ struct TextureRef {
 
 struct Surface {
     std::array<float, 4> color{1,1,1,1};
-    std::shared_ptr<TextureRef> texture;
+    std::shared_ptr<TextureRef> texture, normalMap;
 };
 
 struct DrawRange {
@@ -37,6 +37,8 @@ struct DrawRange {
 struct MeshData {
     static constexpr int stride = 5;
     std::vector<float> vertices; // interleaved XYZ UV
+    // One normal per vertex, or zero for a flat face reconstructed by the shader.
+    std::vector<std::array<float,3>> normals;
     std::vector<std::uint32_t> indices;
     bool hasUV = false;
     bool tiles = false;

@@ -2,6 +2,7 @@
 #include "src/Primitives.h"
 #include "src/Audio.h"
 #include "src/Window.h"
+#include "src/Lighting.h"
 #include "src/Gpu.h"
 #include <bitset>
 #include <cctype>
@@ -32,19 +33,19 @@ namespace py = nanobind;
 #include <sstream>
 #include <thread>
 
-//---------------- How a model reaches the screen (GPU pipeline) ----------------
-//Load time, once per model (the CPU only copies data):
-//  blue::loadMesh (or blue::makePrimitive) gives the vertices (x,y,z,u,v) and the triangle indices -> they are copied to the GPU:
-//    VBO = the vertices, EBO = the triangle indices, VAO = remembers how both are read
-//Every frame, for each model.render():
-//  CPU: builds ONE matrix (projection * camera * model position/rotation/scale) and sends it as a uniform
-//  GPU, vertex shader:   position = matrix * vertex          (this used to be a loop over every vertex on the CPU)
-//  GPU, fragment shader: color = shade color * texture, drawing the transparent pixels in a separate pass when transparent=true
-//The vertex and fragment shader together are the "pipeline" (struct Pipeline below)
-
+// See src/Shaders.h for the camera and reflective shadow passes.
 //OpenGL functions that SDL_opengl.h only declares as types (buffers, VAOs and shaders are OpenGL 2.0/3.0).
 //They are asked to the driver with SDL_GL_GetProcAddress once the context exists and are called like gl.GenBuffers(...)
+using ActiveTextureFn=void (APIENTRY *)(GLenum);
 #define GL_FUNCTION_LIST(X) \
+    X(ActiveTextureFn,ActiveTexture) \
+    X(PFNGLGENFRAMEBUFFERSPROC,GenFramebuffers) \
+    X(PFNGLDELETEFRAMEBUFFERSPROC,DeleteFramebuffers) \
+    X(PFNGLBINDFRAMEBUFFERPROC,BindFramebuffer) \
+    X(PFNGLFRAMEBUFFERTEXTURE2DPROC,FramebufferTexture2D) \
+    X(PFNGLDRAWBUFFERSPROC,DrawBuffers) \
+    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC,CheckFramebufferStatus) \
+    X(PFNGLBLITFRAMEBUFFERPROC,BlitFramebuffer) \
     X(PFNGLGENBUFFERSPROC,GenBuffers) \
     X(PFNGLBINDBUFFERPROC,BindBuffer) \
     X(PFNGLBUFFERDATAPROC,BufferData) \
@@ -95,7 +96,7 @@ void loadGLFunctions(){
 //  VAO (vertex array):   remembers how the VBO is read (which floats are the position and which are the uv) and which EBO goes with it
 constexpr int VERTEX_FLOATS = blue::MeshData::stride;
 struct Mesh{
-    GLuint vao=0, vbo=0, ebo=0;
+    GLuint vao=0, vbo=0, ebo=0, normals=0;
     GLsizei indexCount=0;
 };
 
@@ -104,6 +105,7 @@ struct Batch {
     std::uint32_t first, count;
     GLuint texture;
     std::array<float, 4> color;
+    GLuint normalMap=0;
 };
 
 using Color = std::array<double,3>;
@@ -119,11 +121,16 @@ Color checkColor(const Color& rgb) {
     return rgb;
 }
 
+struct MaterialSet {
+    std::vector<Batch> batches;
+    std::vector<GLuint> textures;
+    ~MaterialSet();
+};
 struct Model_set{
     std::shared_ptr<Mesh> mesh;
     Color color{255,255,255};
-    std::vector<Batch> batches;
-    std::vector<GLuint> textures; // one owner per texture, even if multiple batches use it
+    std::shared_ptr<MaterialSet> material=std::make_shared<MaterialSet>();
+    bool lit=true, castShadow=true, receiveShadow=true;
     bool transparent=false; //true = the alpha channel of the texture is used (transparent pixels), false = alpha is ignored
     bool blank=false;       //plane created with neither .obj nor texture: with transparent=true it is not drawn at all
     double pos[3]={0.0,0.0,0.0};
@@ -146,12 +153,17 @@ bool g_wireframe=false;
 std::array<double,3> g_windowColor={0.0,0.0,0.0}; //background color (0-255), changed with windowColor
 bool g_frameStarted=false;             //the screen was already cleared for the frame that is being drawn
 blue::Window win;
+#include "src/RenderTargets.h"
+MaterialSet::~MaterialSet() {
+    if (g_glAlive && !textures.empty()) glDeleteTextures(GLsizei(textures.size()),textures.data());
+}
 
 //Clears the screen with the window color. The python script never has to do it: it happens by itself once per frame,
 //at the first render() of the frame (or at flip() if nothing was drawn, so the window still shows its color).
 //A frame ends with flip(). The polygon mode of setWireframe is also applied here, so it changes at the start of a frame
 void beginFrame(){
     if (g_frameStarted) return;
+    bindScene();
     glClearColor((float)(g_windowColor[0]*mul_color),(float)(g_windowColor[1]*mul_color),(float)(g_windowColor[2]*mul_color),1.0f);
     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     glPolygonMode(GL_FRONT_AND_BACK,g_wireframe?GL_LINE:GL_FILL);
@@ -236,6 +248,7 @@ Mat4 g_proj; //perspective projection (rebuilt by applyProjection when the fov c
 //Copies a mesh to the GPU: VBO + EBO, and a VAO that describes how to read them. Needs the OpenGL context
 //vertexFloats = number of floats in vertexData (VERTEX_FLOATS per vertex), indexCount = number of indices (3 per triangle)
 void destroyMesh(Mesh& mesh){
+    if (mesh.normals) gl.DeleteBuffers(1,&mesh.normals);
     if (mesh.ebo!=0) gl.DeleteBuffers(1,&mesh.ebo);
     if (mesh.vbo!=0) gl.DeleteBuffers(1,&mesh.vbo);
     if (mesh.vao!=0) gl.DeleteVertexArrays(1,&mesh.vao);
@@ -271,39 +284,13 @@ bool uploadMesh(Mesh& mesh,const float* vertexData,size_t vertexFloats,const uin
     return true;
 }
 
-//The pipeline: a vertex shader + a fragment shader linked into one program that runs on the GPU
-//Vertex shader:   position = uMVP * vertex (uMVP = projection * camera * model, one matrix for the whole model)
-//Fragment shader: color = shade color (* texture); only pixels with uAlphaRange.x < alpha <= uAlphaRange.y are drawn
-const char* VERTEX_SHADER_SRC=R"GLSL(#version 330 core
-layout(location=0) in vec3 aPos;
-layout(location=1) in vec2 aUV;
-uniform mat4 uMVP;
-out vec2 vUV;
-void main(){
-    gl_Position=uMVP*vec4(aPos,1.0);
-    vUV=vec2(aUV.x,1.0-aUV.y); //.obj has v=0 at the bottom, images at the top
-}
-)GLSL";
-
-const char* FRAGMENT_SHADER_SRC=R"GLSL(#version 330 core
-in vec2 vUV;
-uniform sampler2D uTex;
-uniform int uUseTex;
-uniform vec3 uShade;
-uniform float uSurfaceAlpha;
-uniform vec2 uAlphaRange; //a pixel is only drawn if uAlphaRange.x < alpha <= uAlphaRange.y ((-1, 2) = every pixel)
-out vec4 FragColor;
-void main(){
-    vec4 color=vec4(uShade,uSurfaceAlpha);
-    if (uUseTex!=0) color*=texture(uTex,vUV);
-    if (color.a<=uAlphaRange.x || color.a>uAlphaRange.y) discard;
-    FragColor=color;
-}
-)GLSL";
+#include "src/Shaders.h"
 
 struct Pipeline{
     GLuint program=0;
     GLint uMVP=-1, uTex=-1, uUseTex=-1, uShade=-1, uSurfaceAlpha=-1, uAlphaRange=-1;
+
+    GLint uPass,uLightView,uModel,uNormal,uUseNormal,uFilter,uSun,uSky,uGround,uSpecular,uGloss,uNormalStrength,uExposure,uBias,uRadius,uStrength,uIndirect,uBounce;
 
     static GLuint compile(GLenum type,const char* source){
         GLuint shader=gl.CreateShader(type);
@@ -355,7 +342,29 @@ struct Pipeline{
         uAlphaRange=gl.GetUniformLocation(program,"uAlphaRange");
 
         gl.UseProgram(program);
-        gl.Uniform1i(uTex,0); //the texture is always on texture unit 0
+        gl.Uniform1i(uTex,0);
+        gl.Uniform1i(gl.GetUniformLocation(program,"uNormals"),1);
+        gl.Uniform1i(gl.GetUniformLocation(program,"uDepth"),2);
+        gl.Uniform1i(gl.GetUniformLocation(program,"uFlux"),3);
+        gl.Uniform1i(gl.GetUniformLocation(program,"uFacing"),4);
+        uPass=gl.GetUniformLocation(program,"uPass");
+        uLightView=gl.GetUniformLocation(program,"uLightView");
+        uModel=gl.GetUniformLocation(program,"uModel");
+        uNormal=gl.GetUniformLocation(program,"uNormal");
+        uUseNormal=gl.GetUniformLocation(program,"uUseNormal");
+        uFilter=gl.GetUniformLocation(program,"uFilter");
+        uSun=gl.GetUniformLocation(program,"uSun");
+        uSky=gl.GetUniformLocation(program,"uSky");
+        uGround=gl.GetUniformLocation(program,"uGround");
+        uSpecular=gl.GetUniformLocation(program,"uSpecular");
+        uGloss=gl.GetUniformLocation(program,"uGloss");
+        uNormalStrength=gl.GetUniformLocation(program,"uNormalStrength");
+        uExposure=gl.GetUniformLocation(program,"uExposure");
+        uBias=gl.GetUniformLocation(program,"uBias");
+        uRadius=gl.GetUniformLocation(program,"uRadius");
+        uStrength=gl.GetUniformLocation(program,"uStrength");
+        uIndirect=gl.GetUniformLocation(program,"uIndirect");
+        uBounce=gl.GetUniformLocation(program,"uBounce");
     }
 
     void use(){ gl.UseProgram(program); }
@@ -508,6 +517,20 @@ std::shared_ptr<Mesh> uploadModelMesh(const blue::MeshData& data, const std::str
     if (!uploadMesh(*mesh, data.vertices.data(), data.vertices.size(),
                     data.indices.data(), data.indices.size()))
         throw std::runtime_error("Could not upload the model: " + name);
+    if (!data.normals.empty()) {
+        if (data.normals.size()!=data.vertices.size()/VERTEX_FLOATS)
+            throw std::runtime_error("Inconsistent vertex normals");
+        gl.BindVertexArray(mesh->vao);
+        gl.GenBuffers(1,&mesh->normals);
+        gl.BindBuffer(GL_ARRAY_BUFFER,mesh->normals);
+        gl.BufferData(GL_ARRAY_BUFFER,GLsizeiptr(data.normals.size()*sizeof(data.normals[0])),
+                      data.normals.data(),GL_STATIC_DRAW);
+        gl.EnableVertexAttribArray(2);
+        gl.VertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,sizeof(data.normals[0]),nullptr);
+        gl.BindVertexArray(0);
+        gl.BindBuffer(GL_ARRAY_BUFFER,0);
+        if (glGetError()!=GL_NO_ERROR) throw std::runtime_error("Could not upload vertex normals");
+    }
     return mesh;
 }
 
@@ -517,7 +540,7 @@ void loadModel(const std::string& path, Model_set& model, const std::string& ove
     const auto limit = textureLimit();
     const GLint wrap = mesh.tiles ? GL_REPEAT : GL_CLAMP_TO_EDGE;
     std::unordered_map<std::string, GLuint> cache;
-    model.textures.reserve(mesh.surfaces.size()+1);
+    model.material->textures.reserve(2*mesh.surfaces.size()+2);
     auto resolve = [&](const blue::TextureRef& source) -> GLuint {
         auto [it, fresh] = cache.try_emplace(source.key, 0);
         if (!fresh) return it->second;
@@ -531,7 +554,7 @@ void loadModel(const std::string& path, Model_set& model, const std::string& ove
                                                   : blue::decodeImage(source.encoded, limit);
                 it->second = uploadImage(img, wrap, source.key);
             }
-            model.textures.push_back(it->second);
+            model.material->textures.push_back(it->second);
         } catch (const std::runtime_error& e) {
             // A missing optional texture should not discard valid geometry.
             std::cerr << "Drawing without a texture (" << source.key << "): " << e.what() << '\n';
@@ -544,14 +567,15 @@ void loadModel(const std::string& path, Model_set& model, const std::string& ove
         const auto& surface = mesh.surfaces.at(range.surface);
         const auto* ref = overridePath.empty() ? surface.texture.get() : &replacement;
         GLuint id = ref && range.hasUV ? resolve(*ref) : 0;
-        if (!model.batches.empty()) {
-            auto& last = model.batches.back();
-            if (last.texture == id && last.color == surface.color && last.first+last.count == range.first) {
+        GLuint normal=range.hasUV && surface.normalMap ? resolve(*surface.normalMap) : 0;
+        if (!model.material->batches.empty()) {
+            auto& last = model.material->batches.back();
+            if (last.texture == id && last.normalMap == normal && last.color == surface.color && last.first+last.count == range.first) {
                 last.count += range.count;
                 continue;
             }
         }
-        model.batches.push_back({range.first, range.count, id, surface.color});
+        model.material->batches.push_back({range.first, range.count, id, surface.color, normal});
     }
 }
 
@@ -572,58 +596,161 @@ std::shared_ptr<Mesh> primitiveMesh(blue::Primitive kind, float aspect) {
     return mesh;
 }
 
-void applyProjection(); //defined below, next to the other engine functions
+void applyProjection();
+blue::Lighting lighting;
 
-//Draws contiguous ranges sharing the same color and texture. The position of every vertex is calculated by the vertex shader on the GPU;
-//the CPU only builds the matrix: model (scale -> rotate X, then Y, then Z -> position relative to the camera),
-//then the camera rotation (pitch, then yaw), then the projection
-void drawModel(Model_set& m){
+// State captured at render() time. GPU geometry and materials are shared
+// across submissions, including temporary models released before flip().
+struct Submission {
+    Model_set model;
+    Camera camera;
+    Mat4 projection;
+    std::array<float,3> shade;
+};
+std::vector<Submission> scene;
 
-    //A plane made without model and without texture has nothing to show through alpha, so
-    //transparent=true makes the whole plane invisible (and it does not hide other models)
-    beginFrame(); //clears the screen if this is the first thing drawn in the frame
-    if (m.blank && m.transparent) return;
-    if (!m.mesh) return; //unloaded
-    if (g_camera.dirty) applyProjection();
+void sendMatrix(GLint uniform,const Mat4& m) {
+    float f[16];
+    for (int i=0;i<16;++i) f[i]=float(m.m[i]);
+    gl.UniformMatrix4fv(uniform,1,GL_FALSE,f);
+}
+void bindTexture(int unit,GLuint id) {
+    gl.ActiveTexture(GL_TEXTURE0+unit);
+    glBindTexture(GL_TEXTURE_2D,id);
+}
 
-    //The position relative to the camera is calculated in doubles, so far away models do not lose precision
-    Mat4 model=matTranslate(m.pos[0]-g_camera.pos[0],m.pos[1]-g_camera.pos[1],m.pos[2]-g_camera.pos[2])
-              *matRotZ(m.rot[2])*matRotY(m.rot[1])*matRotX(m.rot[0])
-              *matScale(m.scale[0],m.scale[1],m.scale[2]);
-    Mat4 view=matRotX(g_camera.pitch)*matRotY(g_camera.yaw);
-    Mat4 mvp=g_proj*view*model;
-    float mvpf[16];
-    for (int i=0; i<16; i++) mvpf[i]=(float)mvp.m[i];
+// World coordinates projected into an orthonormal light basis. Snap the
+// lateral translation to shadow texels to keep stationary silhouettes stable.
+Mat4 lightBasis(const Camera& camera) {
+    auto d=lighting.direction;
+    double norm=std::sqrt(double(d[0])*d[0]+double(d[1])*d[1]+double(d[2])*d[2]);
+    double x=d[0]/norm,y=d[1]/norm,z=d[2]/norm;
+    double length=std::hypot(x,z);
+    double u=length>1e-8 ? z/length : 1, v=length>1e-8 ? -x/length : 0;
+    Mat4 r;
+    r.m[0]=u; r.m[4]=0; r.m[8]=v;
+    r.m[1]=y*v; r.m[5]=z*u-x*v; r.m[9]=-y*u;
+    r.m[2]=x; r.m[6]=y; r.m[10]=z;
+    double step=2.*lighting.distance/lighting.size;
+    for (int i=0;i<2;++i) {
+        double p=r.m[i]*camera.pos[0]+r.m[i+4]*camera.pos[1]+r.m[i+8]*camera.pos[2];
+        r.m[i+12]=p-std::round(p/step)*step;
+    }
+    return r;
+}
 
-    g_pipeline.use();
-    gl.UniformMatrix4fv(g_pipeline.uMVP,1,GL_FALSE,mvpf);
+void setupLighting() {
+    auto& p=g_pipeline;
+    auto& s=lighting;
+    auto rgb=[](GLint location,blue::Lighting::Vector c,float gain) {
+        gl.Uniform3f(location,c[0]*gain/255,c[1]*gain/255,c[2]*gain/255);
+    };
+    rgb(p.uSun,s.sun,s.intensity);
+    rgb(p.uSky,s.sky,s.ambient);
+    rgb(p.uGround,s.ground,s.ambient);
+    gl.Uniform1f(p.uSpecular,s.specular);
+    gl.Uniform1f(p.uGloss,s.shininess);
+    gl.Uniform1f(p.uNormalStrength,s.normalStrength);
+    gl.Uniform1f(p.uExposure,s.exposure);
+    gl.Uniform1f(p.uBias,s.bias);
+    gl.Uniform1f(p.uRadius,s.distance);
+    gl.Uniform1f(p.uIndirect,s.indirect);
+    gl.Uniform1f(p.uBounce,s.bounceRadius);
+    gl.Uniform1i(p.uFilter,s.filter);
+}
+
+// 0 unlit, 1 reflective shadow map, 2 forward lighting.
+void drawSubmission(const Submission& item,int pass,const Camera& origin,const Mat4& light) {
+    auto& m=item.model;
+    if (pass==1 && !m.castShadow) return;
+    auto& p=g_pipeline;
+    Mat4 rotation=matRotZ(m.rot[2])*matRotY(m.rot[1])*matRotX(m.rot[0]);
+    Mat4 model=matTranslate(m.pos[0]-origin.pos[0],m.pos[1]-origin.pos[1],m.pos[2]-origin.pos[2])
+              *rotation*matScale(m.scale[0],m.scale[1],m.scale[2]);
+    Mat4 vp;
+    if (pass==1) {
+        double s=1./lighting.distance;
+        vp=matScale(s,s,-0.5*s)*light;
+    } else {
+        vp=item.projection*matRotX(item.camera.pitch)*matRotY(item.camera.yaw);
+    }
+    gl.Uniform1i(p.uPass,pass);
+    sendMatrix(p.uMVP,vp*model);
+    if (pass) {
+        sendMatrix(p.uModel,model);
+        sendMatrix(p.uNormal,rotation*matScale(1./m.scale[0],1./m.scale[1],1./m.scale[2]));
+        gl.Uniform1f(p.uStrength,m.receiveShadow && lighting.shadows ? lighting.strength : 0.f);
+    }
     gl.BindVertexArray(m.mesh->vao);
-    // Complete the opaque pass for every material before blending any of them.
-    auto drawRanges = [&](float lower, float upper) {
-        gl.Uniform2f(g_pipeline.uAlphaRange, lower, upper);
-        for (const auto& batch : m.batches) {
-            const auto& c = batch.color;
-            gl.Uniform3f(g_pipeline.uShade, g_shade[0]*c[0]*float(m.color[0]/255),
-                         g_shade[1]*c[1]*float(m.color[1]/255), g_shade[2]*c[2]*float(m.color[2]/255));
-            gl.Uniform1f(g_pipeline.uSurfaceAlpha, c[3]);
-            gl.Uniform1i(g_pipeline.uUseTex, batch.texture ? 1 : 0);
-            if (batch.texture) glBindTexture(GL_TEXTURE_2D, batch.texture);
-            auto offset = std::uintptr_t(batch.first)*sizeof(std::uint32_t);
-            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(batch.count), GL_UNSIGNED_INT,
-                           reinterpret_cast<const void*>(offset));
+    auto ranges=[&](float low,float high) {
+        gl.Uniform2f(p.uAlphaRange,low,high);
+        for (auto& b:m.material->batches) {
+            float rgb[3];
+            for (int i=0;i<3;++i) rgb[i]=float(item.shade[i]*b.color[i]*m.color[i]/255);
+            gl.Uniform3f(p.uShade,rgb[0],rgb[1],rgb[2]);
+            gl.Uniform1f(p.uSurfaceAlpha,b.color[3]);
+            gl.Uniform1i(p.uUseTex,b.texture!=0);
+            bool mapped=pass && lighting.normalMaps && b.normalMap;
+            gl.Uniform1i(p.uUseNormal,mapped);
+            if (mapped) bindTexture(1,b.normalMap);
+            bindTexture(0,b.texture);
+            glDrawElements(GL_TRIANGLES,GLsizei(b.count),GL_UNSIGNED_INT,
+                           reinterpret_cast<const void*>(std::uintptr_t(b.first)*sizeof(std::uint32_t)));
         }
     };
-    if (!m.transparent) drawRanges(-1.f, 2.f);
+    if (!m.transparent) ranges(-1.f,2.f);
+    else if (pass==1) ranges(0.5f,2.f);
     else {
-        drawRanges(0.99f, 2.f);
+        ranges(0.99f,2.f);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
-        drawRanges(0.01f, 0.99f);
+        ranges(0.01f,0.99f);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+}
+
+void flushScene() {
+    if (scene.empty()) return;
+    auto& camera=scene.front().camera;
+    auto light=lightBasis(camera);
+    g_pipeline.use();
+    setupLighting();
+    sendMatrix(g_pipeline.uLightView,light);
+    if (lighting.needsMap()) {
+        lightTarget.resize(lighting.size,lighting.size,true);
+        for (int unit=2;unit<=4;++unit) bindTexture(unit,0);
+        gl.ActiveTexture(GL_TEXTURE0);
+        lightTarget.bind();
+        glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        for (auto& item:scene) drawSubmission(item,1,camera,light);
+        bindScene();
+        glPolygonMode(GL_FRONT_AND_BACK,g_wireframe?GL_LINE:GL_FILL);
+        bindTexture(2,lightTarget.depth);
+        bindTexture(3,lightTarget.color);
+        bindTexture(4,lightTarget.facing);
+    }
+    for (auto& item:scene)
+        drawSubmission(item,lighting.enabled && item.model.lit ? 2 : 0,camera,light);
     gl.BindVertexArray(0);
+    gl.ActiveTexture(GL_TEXTURE0);
+    scene.clear();
+}
+
+void drawModel(Model_set& m) {
+    beginFrame();
+    if (!m.mesh || (m.blank && m.transparent)) return;
+    if (g_camera.dirty) applyProjection();
+    // A camera change starts a new view, a model transform does not.
+    if (!scene.empty()) {
+        auto& c=scene.front().camera;
+        if (c.pos!=g_camera.pos || c.yaw!=g_camera.yaw || c.pitch!=g_camera.pitch || c.fov!=g_camera.fov)
+            flushScene();
+    }
+    scene.push_back({m,g_camera,g_proj,{g_shade[0],g_shade[1],g_shade[2]}});
+    if (!lighting.enabled) flushScene();
 }
 
 //---------------- HUD: 2D images over the screen ----------------
@@ -641,6 +768,7 @@ struct Hud_set : blue::HudGeometry {
 //what is rendered later is on top, so render the HUD after the 3D models of the frame
 void drawHud(Hud_set& h){
     if (!g_glAlive) return;
+    flushScene();
     beginFrame(); //clears the screen if this is the first thing drawn in the frame
     if ((h.texture==0 && h.shape==blue::HudShape::Image) || g_hudQuad.vao==0) return; //unloaded
     double w=h.size[0], hgt=h.size[1];
@@ -699,12 +827,7 @@ public:
     //Textures belong to the model. The final owner releases the shared buffers.
     //After this the model is not drawn anymore
     void unload(){
-        if (g_glAlive){
-            if (!data.textures.empty())
-                glDeleteTextures(static_cast<GLsizei>(data.textures.size()), data.textures.data());
-        }
-        data.textures.clear();
-        data.batches.clear();
+        data.material.reset();
         data.mesh.reset();
     }
 };
@@ -809,9 +932,25 @@ void destroyWindow(){
 void updateWindowSize(){
     int w=0,h=0;
     SDL_GL_GetDrawableSize(g_window,&w,&h);
+    if (sceneTarget.fbo) { w=sceneTarget.width; h=sceneTarget.height; }
     if (w>0 && h>0){ w_x=w; w_y=h; }   //a minimized window can report 0
     glViewport(0,0,w_x,w_y);
     g_camera.dirty=true;               //the projection depends on the proportion of the window
+}
+
+void setResolution(int width,int height) {
+    requireGL();
+    if (g_frameStarted) throw std::runtime_error("Set resolution before drawing the frame");
+    if (!width && !height) sceneTarget.destroy();
+    else sceneTarget.resize(width,height,false);
+    updateWindowSize();
+    bindScene();
+}
+void configureLighting(const blue::Lighting& config) {
+    requireGL();
+    flushScene();
+    if (!config.needsMap() || config.size!=lighting.size) lightTarget.destroy();
+    lighting=config;
 }
 
 //The square that every HUD is drawn with. Its "uv" are the corners (0,0) top-left .. (1,1) bottom-right of the image
@@ -832,6 +971,7 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
                 const std::string& mode="windowed",int monitor=0,bool maximized=false,
                 bool bordered=true,int refresh=0){
     if (g_glAlive) throw std::runtime_error("BlueEngine.start was already called");
+    lighting=blue::Lighting::read("lighting.txt",true);
     w_x=width; w_y=height;
     if (mode!="exclusive" || width || height) blue::Window::validate({width,height});
     if (maximized && mode!="windowed") throw py::value_error("Maximize requires windowed mode");
@@ -886,6 +1026,9 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
 //Frees the models and closes the window. Safe to call more than once
 void engineQuit(){
     blue::audio::shutdown();
+    scene.clear();
+    sceneTarget.destroy();
+    lightTarget.destroy();
     for (auto& w: g_models) if (auto m=w.lock()) m->unload();
     g_models.clear();
     g_modelsPruneAt=64;
@@ -1042,6 +1185,13 @@ std::tuple<int,int> engineMousePosXY(){
     requireGL();
     int x=0,y=0;
     SDL_GetMouseState(&x,&y);
+    int w,h;
+    SDL_GetWindowSize(g_window,&w,&h);
+    if (w>0 && h>0) {
+        auto r=presentation(w,h);
+        x=int(std::floor(double(x-r.x)*w_x/r.w));
+        y=int(std::floor(double(y-(h-r.h-r.y))*w_y/r.h));
+    }
     return std::make_tuple(x,y);
 }
 
@@ -1059,6 +1209,8 @@ void engineFlip(){
     blue::audio::collectFinished();
     requireGL();
     beginFrame(); //a frame where nothing was drawn still shows the window color
+    flushScene();
+    presentScene();
     glFlush();
     SDL_GL_SwapWindow(g_window);
     g_frameStarted=false; //the next frame starts with a clear screen
@@ -1141,7 +1293,8 @@ std::string engineGpuName(){
 //If both are empty, it creates a blank 1x1 plane (shade color). With transparent=true that plane is invisible
 //transparent=true makes the alpha channel of the texture count (PNG with transparent areas); false ignores it
 std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string& texture,
-                                       std::array<double,3> pos,const py::object& scale,std::array<double,3> rotation,bool transparent, Color color){
+                                       std::array<double,3> pos,const py::object& scale,std::array<double,3> rotation,bool transparent, Color color,
+                                       const std::string& normalMap,bool lit,bool castShadow,bool receiveShadow){
     requireGL();
     auto md=std::make_shared<Model>();
     for (int i=0; i<3; i++) md->data.pos[i]=pos[i];
@@ -1150,6 +1303,9 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
     md->data.transparent=transparent;
 
     auto& data = md->data;
+    data.lit=lit;
+    data.castShadow=castShadow;
+    data.receiveShadow=receiveShadow;
     data.color = checkColor(color);
     auto kind = obj.empty() ? blue::Primitive::Plane : blue::modelPrimitive(obj);
     if (kind == blue::Primitive::File) {
@@ -1159,15 +1315,22 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
         float aspect = 1;
         if (!texture.empty()) {
             int w=0, h=0;
-            data.textures.emplace_back(0);
-            loadTextureInto(texture, data.textures.back(), w, h, GL_CLAMP_TO_EDGE);
+            data.material->textures.emplace_back(0);
+            loadTextureInto(texture, data.material->textures.back(), w, h, GL_CLAMP_TO_EDGE);
             if (obj.empty()) aspect = float(w)/h;
         }
         data.mesh = primitiveMesh(kind, aspect);
-        data.batches.push_back({0, static_cast<std::uint32_t>(data.mesh->indexCount),
-                                data.textures.empty() ? 0u : data.textures.front(), {1,1,1,1}});
+        data.material->batches.push_back({0, static_cast<std::uint32_t>(data.mesh->indexCount),
+                                data.material->textures.empty() ? 0u : data.material->textures.front(), {1,1,1,1}});
     }
 
+    if (!normalMap.empty()) {
+        auto& material=*data.material;
+        material.textures.emplace_back(0);
+        int w=0,h=0;
+        loadTextureInto(normalMap,material.textures.back(),w,h,GL_REPEAT);
+        for (auto& batch:material.batches) batch.normalMap=material.textures.back();
+    }
     forgetReleasedModels();
     g_models.push_back(md);
     return md;
@@ -1295,6 +1458,21 @@ NB_MODULE(BlueEngine,m){
     m.def("_quit",&engineQuit);
     using Pair=blue::Window::Pair;
     using Mode=blue::Window::Mode;
+    m.def("resolution",[](){ requireGL(); return py::make_tuple(w_x,w_y); });
+    m.def("setResolution",[](){ setResolution(0,0); });
+    m.def("setResolution",[](int width,int height){
+        blue::Window::validate({width,height});
+        setResolution(width,height);
+    },py::arg("width"),py::arg("height"));
+    m.def("loadLighting",[](const std::string& file){
+        configureLighting(blue::Lighting::read(file));
+    },py::arg("path")="lighting.txt");
+    m.def("setLighting",[](bool on){
+        auto config=lighting;
+        config.enabled=on;
+        configureLighting(config);
+    },py::arg("on"));
+    m.def("renderScene",[](){ requireGL(); flushScene(); });
     m.def("windowMode",[](){ requireGL(); return win.mode; });
     m.def("windowMode",[](const std::string& mode, int width, int height, int refresh){
         requireGL();
@@ -1471,6 +1649,9 @@ NB_MODULE(BlueEngine,m){
         .def("transparent",[](Model& md,bool on){ md.data.transparent=on; },py::arg("on"))
         .def("color",[](const Model& md){ return colorTuple(md.data.color); })
         .def("color",[](Model& md,const Color& rgb){ md.data.color=checkColor(rgb); },py::arg("color"))
+        .def("lighting",[](Model& md,bool on){ md.data.lit=on; },py::arg("on"))
+        .def("castShadow",[](Model& md,bool on){ md.data.castShadow=on; },py::arg("on"))
+        .def("receiveShadow",[](Model& md,bool on){ md.data.receiveShadow=on; },py::arg("on"))
         .def("render",&Model::render)
         .def("unload",&Model::unload);
 
@@ -1481,6 +1662,7 @@ NB_MODULE(BlueEngine,m){
           py::arg("rotation")=std::make_tuple(0.0,0.0,0.0),
           py::arg("transparent")=false,
           py::arg("color")=std::make_tuple(255,255,255),
+          py::arg("normalMap")="",py::arg("lit")=true,py::arg("castShadow")=true,py::arg("receiveShadow")=true,
           "Load a model file or a built-in shape such as cube, sphere or cylinder.");
 
     //HUD: 2D images over the screen. Positions and sizes are in window pixels, (0,0) = top-left corner, y goes down (like mousePosXY)

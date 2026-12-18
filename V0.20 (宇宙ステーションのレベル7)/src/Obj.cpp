@@ -85,7 +85,7 @@ struct Materials {
                 } else if (tag == "d" || tag == "Tr") {
                     float alpha = std::clamp(number<float>(word(rest)), 0.f, 1.f);
                     surface.color[3] = tag == "d" ? alpha : 1.f-alpha;
-                } else if (tag == "map_Kd") {
+                } else if (tag == "map_Kd" || tag == "norm" || tag == "map_Kn") {
                     // Skip standard map options while retaining spaces in filenames.
                     while (true) {
                         auto prev = rest;
@@ -105,8 +105,9 @@ struct Materials {
                     auto path = localAsset(root, fs::path(file).parent_path(), text(rest));
                     if (path.empty()) path = localAsset(root, root, text(rest));
                     if (!path.empty()) {
-                        surface.texture = std::make_shared<TextureRef>();
-                        surface.texture->key = path;
+                        auto& slot = tag == "map_Kd" ? surface.texture : surface.normalMap;
+                        slot = std::make_shared<TextureRef>();
+                        slot->key = path;
                     }
                 }
             } catch (const std::runtime_error&) {
@@ -128,25 +129,36 @@ MeshData loadObj(const std::string& path, bool materials) {
     bool faceUV = false;
     std::vector<std::array<float, 3>> positions;
     std::vector<std::array<float, 2>> uvs;
-    std::unordered_map<std::uint64_t, std::uint32_t> unique;
+    std::vector<std::array<float,3>> normals;
+    using Key = std::array<std::uint32_t,3>;
+    struct Hash {
+        std::size_t operator()(const Key& k) const {
+            return (std::size_t(k[0])*73856093u) ^ (k[1]*19349663u) ^ (k[2]*83492791u);
+        }
+    };
+    std::unordered_map<Key,std::uint32_t,Hash> unique;
     constexpr auto noUV = std::numeric_limits<std::uint32_t>::max();
     // Position and texture indices can be independent, including across UV seams.
     auto vertex = [&](View item) {
         auto slash = item.find('/');
         auto p = indexOf(item.substr(0, slash), positions.size());
-        auto t = noUV;
+        auto t = noUV, normal = noUV;
         if (slash != View::npos) {
             item.remove_prefix(slash + 1);
-            auto tex = item.substr(0, item.find('/')); // ignore normal indices
+            auto split = item.find('/');
+            auto tex = item.substr(0,split);
+            if (split!=View::npos && split+1<item.size() && !normals.empty())
+                normal=indexOf(item.substr(split+1),normals.size());
             if (!tex.empty()) t = indexOf(tex, uvs.size());
         }
         faceUV |= t != noUV;
-        std::uint64_t key = (std::uint64_t(p) << 32) | t;
+        Key key{p,t,normal};
         auto [it, added] = unique.try_emplace(key, static_cast<std::uint32_t>(unique.size()));
         if (added) {
             auto [x, y, z] = positions[p];
             auto [u, v] = t == noUV ? std::array<float, 2>{} : uvs[t];
             mesh.vertices.insert(mesh.vertices.end(), {x, y, z, u, v});
+            mesh.normals.push_back(normal == noUV ? std::array<float,3>{} : normals[normal]);
             mesh.hasUV |= t != noUV;
             mesh.tiles |= u < -0.0001f || u > 1.0001f || v < -0.0001f || v > 1.0001f;
         }
@@ -164,6 +176,9 @@ MeshData loadObj(const std::string& path, bool materials) {
                 if (positions.size() >= noUV) throw std::runtime_error("too many vertices");
                 positions.push_back({number<float>(word(rest)), number<float>(word(rest)),
                                      number<float>(word(rest))});
+            } else if (tag == "vn") {
+                if (normals.size() >= noUV) throw std::runtime_error("too many normals");
+                normals.push_back({number<float>(word(rest)),number<float>(word(rest)),number<float>(word(rest))});
             } else if (tag == "vt") {
                 if (uvs.size() >= noUV) throw std::runtime_error("too many texture coordinates");
                 uvs.push_back({number<float>(word(rest)), number<float>(word(rest))});

@@ -23,7 +23,8 @@ using Index = std::uint32_t;
 struct Builder {
     MeshData mesh;
 
-    Index vertex(Point p, float u, float v) {
+    Index vertex(Point p, float u, float v, Point normal={}) {
+        mesh.normals.push_back(normal);
         auto i = static_cast<Index>(mesh.vertices.size() / MeshData::stride);
         mesh.vertices.insert(mesh.vertices.end(), {p[0], p[1], p[2], u, v});
         return i;
@@ -90,11 +91,11 @@ struct Builder {
     // Poles use one triangle per segment, with U centered over that segment.
     Index last = 0;
     bool lastPole = false;
-    void row(float radius, float y, float v) {
+    void row(float radius, float y, float v, float nx=1, float ny=0) {
         const bool pole = radius == 0;
         auto first = static_cast<Index>(mesh.vertices.size() / MeshData::stride);
         for (unsigned i = 0; i < (pole ? steps : steps+1); ++i)
-            vertex(around(i, radius, y), (i + (pole ? 0.5f : 0.0f))/steps, v);
+            vertex(around(i, radius, y), (i + (pole ? 0.5f : 0.0f))/steps, v, around(i,nx,ny));
         if (first != 0) {
             for (unsigned i = 0; i < steps; ++i) {
                 if (!lastPole) tri(last+i, last+i+1, first+i);
@@ -108,22 +109,23 @@ struct Builder {
         const float r = capsule ? 0.25f : 0.5f;
         const float offset = 0.5f-r;
         constexpr int half = 12;
-        row(0, -0.5f, 0);
+        row(0, -0.5f, 0, 0, -1);
         for (int j = 1-half; j < half; ++j) {
             double angle = pi*j/(2*half);
             float radius = r*float(std::cos(angle));
             float y = r*float(std::sin(angle)) + (j <= 0 ? -offset : offset);
             float v = capsule ? y+0.5f : float(j+half)/(2*half);
-            row(radius, y, v);
+            row(radius, y, v, radius/r, float(std::sin(angle)));
             if (capsule && j == 0) row(r, offset, offset+0.5f);
         }
-        row(0, 0.5f, 1);
+        row(0, 0.5f, 1, 0, 1);
     }
     void torus() {
         constexpr unsigned sides = 16;
         for (unsigned j = 0; j <= sides; ++j) {
             double angle = 2*pi*(j % sides)/sides;
-            row(0.375f + 0.125f*float(std::cos(angle)), 0.125f*float(std::sin(angle)), float(j)/sides);
+            row(0.375f + 0.125f*float(std::cos(angle)), 0.125f*float(std::sin(angle)), float(j)/sides,
+                float(std::cos(angle)),float(std::sin(angle)));
         }
     }
 };
@@ -269,8 +271,8 @@ MeshData makePrimitive(Primitive kind) {
     case Primitive::Circle: b.disk(0, true, true); break;
     case Primitive::Cube: case Primitive::Pyramid: b.solid(kind == Primitive::Pyramid); break;
     case Primitive::Cylinder: case Primitive::Cone:
-        b.row(0.5f,-0.5f,0);
-        b.row(kind == Primitive::Cone ? 0 : 0.5f,0.5f,1);
+        b.row(0.5f,-0.5f,0,1,kind==Primitive::Cone ? 0.5f : 0);
+        b.row(kind == Primitive::Cone ? 0 : 0.5f,0.5f,1,1,kind==Primitive::Cone ? 0.5f : 0);
         b.disk(-0.5f, false);
         if (kind == Primitive::Cylinder) b.disk(0.5f, true);
         break;

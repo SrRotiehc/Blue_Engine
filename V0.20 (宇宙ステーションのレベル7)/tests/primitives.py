@@ -293,6 +293,7 @@ def custom_huds(root):
 be.setFPS(0)
 with TemporaryDirectory() as tmp:
     be.start(240, 180)
+    be.setLighting(False)  # Reference colors for texture and geometry tests.
     try:
         old_model = models(Path(tmp))
         old_hud = huds(Path(tmp))
@@ -301,6 +302,7 @@ with TemporaryDirectory() as tmp:
     finally:
         be.quit()
     be.start(240, 180)
+    be.setLighting(False)  # Reference colors for texture and geometry tests.
     try:
         old_model.render()
         old_hud.render()

@@ -111,6 +111,12 @@ struct SceneReader {
                       source.GetTexture(aiTextureType_DIFFUSE,0,&name,nullptr,&channels[i]) == AI_SUCCESS;
         if (useMaterials) {
             if (mapped) surface.texture = texture(name);
+            unsigned normalUV=0;
+            if (source.GetTexture(aiTextureType_NORMALS,0,&name,nullptr,&normalUV)==AI_SUCCESS &&
+                (!mapped || channels[i]==normalUV)) {
+                surface.normalMap=texture(name);
+                channels[i]=normalUV;
+            }
             aiColor4D c(1.f,1.f,1.f,1.f);
             if (source.Get(AI_MATKEY_BASE_COLOR, c) != AI_SUCCESS)
                 source.Get(AI_MATKEY_COLOR_DIFFUSE, c);
@@ -131,7 +137,18 @@ struct SceneReader {
         if (base + part.mNumVertices > 16u*1024*1024 ||
             mesh.indices.size() + std::size_t(part.mNumFaces)*3 > 64u*1024*1024)
             throw std::runtime_error("Model exceeds the static geometry budget");
+        aiMatrix3x3 normalMatrix(world);
+        bool useNormals = part.HasNormals() && std::abs(normalMatrix.Determinant())>1e-12f;
+        if (useNormals) normalMatrix.Inverse().Transpose();
         for (unsigned i=0; i<part.mNumVertices; ++i) {
+            std::array<float,3> normal{};
+            if (useNormals) {
+                auto n = normalMatrix * part.mNormals[i];
+                auto length = n.Length();
+                if (std::isfinite(length) && length>1e-10f)
+                    normal = {n.x/length,n.y/length,n.z/length};
+            }
+            mesh.normals.push_back(normal);
             auto pos = world * part.mVertices[i];
             // Assimp normalizes UV origins to bottom left, including glTF.
             float u = mapped ? part.mTextureCoords[uv][i].x : 0.f;

@@ -142,6 +142,7 @@ def run():
 
     be.setFPS(0)
     be.start(160,120,"3D formats")
+    be.setLighting(False)  # Reference colors for texture and geometry tests.
     try:
         with TemporaryDirectory() as tmp:
             root=Path(tmp)
