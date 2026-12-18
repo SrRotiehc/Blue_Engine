@@ -7,7 +7,7 @@
   </tr>
   <tr>
     <td align="center">
-      (TheRottenEngine)
+      TheRottenEngine
     </td>
   </tr>
 </table>
