@@ -1,4 +1,4 @@
-# BlueEngine, a simple 3D Python Engine (README OUTDATED).
+# TheRottenEngine, a simple 3D Python Engine (README OUTDATED).
 <table align="right">
   <tr>
     <td>
