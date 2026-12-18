@@ -8,13 +8,10 @@
 namespace py = nanobind;
 
 // The arrays produced by main.py are NumPy-owned, CPU-resident and contiguous.
-using FloatDataArray = py::ndarray<py::numpy, float, py::ndim<1>, py::c_contig, py::device::cpu>;
-using IndexDataArray = py::ndarray<py::numpy, uint32_t, py::ndim<1>, py::c_contig, py::device::cpu>;
-using RGBAImageArray = py::ndarray<py::numpy, uint8_t, py::shape<-1, -1, 4>, py::c_contig, py::device::cpu>;
+using FloatDataArray = py::ndarray<float, py::numpy, py::ndim<1>, py::c_contig, py::device::cpu>;
+using IndexDataArray = py::ndarray<uint32_t, py::numpy, py::ndim<1>, py::c_contig, py::device::cpu>;
+using RGBAImageArray = py::ndarray<uint8_t, py::numpy, py::shape<-1, -1, 4>, py::c_contig, py::device::cpu>;
 
-#ifndef BLUE_NANOBIND_VERSION
-#define BLUE_NANOBIND_VERSION "unknown"
-#endif
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_opengl.h>
@@ -62,9 +59,9 @@ const char* PY_LOAD_TEXTURE="load_texture";
 //Runs the embedded main.py when BlueEngine is imported. main.py receives this module as "_raw" (the raw SDL data)
 //and the functions it marks with @_export are copied into this module (BlueEngine.flip, BlueEngine.keyDown...)
 void loadEmbeddedMain(py::module_ raw){
-    py::module_ sys=py::module_::import("sys");
-    py::module_ builtins=py::module_::import("builtins");
-    py::module_ mod=py::module_::import("types").attr("ModuleType")("_BlueEngine_loader");
+    py::module_ sys=py::module_::import_("sys");
+    py::module_ builtins=py::module_::import_("builtins");
+    py::module_ mod=py::module_::import_("types").attr("ModuleType")("_BlueEngine_loader");
     py::dict ns=mod.attr("__dict__");
     ns["_raw"]=raw;
 
@@ -81,7 +78,7 @@ void loadEmbeddedMain(py::module_ raw){
 
 //The embedded main.py (loadModel uses its load_obj and load_texture)
 py::module_ loaderModule(){
-    py::dict modules=py::module_::import("sys").attr("modules");
+    py::dict modules=py::module_::import_("sys").attr("modules");
     return modules["_BlueEngine_loader"].cast<py::module_>();
 }
 
@@ -979,7 +976,7 @@ py::dict engineVersions(){
     SDL_version compiled; SDL_VERSION(&compiled);    //the SDL of the headers used to build this file
     d["sdl_linked"]=py::make_tuple((int)linked.major,(int)linked.minor,(int)linked.patch);
     d["sdl_compiled"]=py::make_tuple((int)compiled.major,(int)compiled.minor,(int)compiled.patch);
-    d["nanobind"]=std::string(BLUE_NANOBIND_VERSION);
+    d["nanobind"]=py::make_tuple(NB_VERSION_MAJOR,NB_VERSION_MINOR,NB_VERSION_PATCH);
     d["compiler"]=std::string(BLUE_COMPILER);
     d["cpp"]=(long)__cplusplus;
     auto gl=[](GLenum name)->py::object{
@@ -1065,7 +1062,7 @@ std::shared_ptr<Hud> engineLoadHud(const std::string& image,std::array<double,2>
 
 NB_MODULE(BlueEngine,m){
     m.doc()="BlueEngine: window, input, camera and models controlled from python";
-    py::module_::import("atexit").attr("register")(py::cpp_function(&engineQuit));
+    py::module_::import_("atexit").attr("register")(py::cpp_function(&engineQuit));
 
     //Window and frame (start, quit, running, stop, flip and deltaTime are written in main.py and use these.
     //flip() is there because it also reads the events of the frame: _flip only shows what was drawn)
