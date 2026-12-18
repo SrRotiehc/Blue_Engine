@@ -30,6 +30,89 @@ finally:
     be.quit()
 ```
 
+## Model animation and editing
+
+Run `python3 animation_demo.py` beside the extension and [Scout.gltf](Scout.gltf). Scout is one articulated model. Press 1 for idle, 2 to walk in place and 3 to wave. Space toggles pause, E extends the antenna, R resets it and Escape exits. The [demo](animation_demo.py) needs no extra packages.
+
+### Switch clips without reloading
+
+```python
+import BlueEngine as be
+
+be.start(960, 540, "Scout")
+try:
+    be.camera.pos(0, 1.8, 6)
+    robot = be.loadModel("Scout.gltf")
+    print(robot.animations())  # ['Idle', 'Walk', 'Wave']
+    robot.playAnimation("Idle")
+    while be.running():
+        if be.keyPressed("escape"):
+            break
+        if be.keyPressed("space"):
+            robot.playAnimation("Wave", loop=False, fade=0.2, restart=True)
+        if robot.currentAnimation() != "Wave" or not robot.isAnimationPlaying():
+            robot.playAnimation("Walk" if be.keyDown("w") else "Idle", fade=0.2)
+        robot.render()
+        be.flip()
+finally:
+    be.quit()
+```
+
+Each instance has an independent clock and pose. Use the exact names from `animations()`. Some exporters prefix clip names with the armature name. The engine assigns a name to unnamed clips and disambiguates duplicates.
+
+| Method | Behavior |
+| --- | --- |
+| `playAnimation(name, loop=True, speed=1, fade=0, restart=False)` | Play or switch immediately. A positive fade blends from the current pose over that many seconds, even during another fade. Repeating the same active name updates speed and looping while keeping the current time. Set restart to replay from the start. |
+| `currentAnimation()`, `isAnimationPlaying()` | Read the selected name and playback state. A one-shot holds its last pose and returns false when finished. |
+| `pauseAnimation()`, `resumeAnimation()`, `stopAnimation()` | Pause preserves the pose. Stop clears the selection and restores the rest pose with any manual node edits. |
+| `animationLength(name)`, `animationLength()` | Duration in seconds of a named clip or the selected one. |
+| `animationTime()`, `animationTime(seconds)` | Get or seek within the selected clip. Seeking cancels a fade. |
+| `animationSpeed()`, `animationSpeed(1.5)` | Get or set the positive playback multiplier. |
+| `animationAuto(False)`, `updateAnimation(dt)` | Use your own clock, with elapsed time in seconds. Automatic advancement happens once at `flip()`, regardless of render count. A manual update skips that automatic step for this instance. |
+
+### Create clips in code
+
+Built-in shapes and OBJ files can also play user-defined clips. Each track takes a list of dictionaries. Start at zero with at least two strictly increasing times in seconds. Specify one or more of `pos`, `rotation` (XYZ degrees) and `scale` (three positive factors). Each property interpolates between its own keys and holds its nearest value outside that interval. Positions and scales use linear interpolation. Rotations take the shortest quaternion arc. Use intermediate keys for a full revolution.
+
+```python
+cube = be.loadModel("cube")
+cube.addAnimation("Hover", [
+    {"time": 0,   "pos": (0, 0, 0)},
+    {"time": 0.5, "pos": (0, 0.6, 0)},
+    {"time": 1,   "pos": (0, 0, 0)},
+])
+cube.playAnimation("Hover", speed=1.2)
+```
+
+The default track targets the virtual root `@model`. Supply `node="Head"` to animate one part of Scout. For a custom multi-part clip, call `addAnimation()` with the same name and a different node for each track. The longest track sets the duration. A custom track adds translation in parent coordinates, composes rotation after the rest rotation and multiplies the rest scale. Imported names and existing tracks are reserved.
+
+### Edit the hierarchy and mesh at runtime
+
+```python
+print(robot.nodes(), robot.bones())
+robot.setNode("Head", rotation=(0, 20, 0))
+robot.setNode("Antenna", scale=(1, 1.4, 1))
+print(robot.nodePosition("Beacon"))
+robot.resetNode("Head")
+robot.setNodeParent("Antenna", "Chest")
+robot.resetHierarchy()
+robot.resetNode()
+
+# Taper a cube into a truncated pyramid. Edit all copies along UV seams.
+points = cube.vertices()
+cube.setVertices([(x*0.5, y, z*0.5) if y > 0 else (x, y, z) for x, y, z in points])
+```
+
+- `nodes()` includes the virtual root, joints, rigid pieces and grouping nodes. `bones()` lists skin joints. `nodePosition(name)` returns the posed origin in model space. `nodeParent(name)` returns the parent name or an empty string for the virtual root.
+- `setNode(name, pos=(0,0,0), rotation=(0,0,0), scale=(1,1,1))` replaces a persistent local offset applied after sampling and blending. Children follow the node. `resetNode(name)` clears one offset and `resetNode()` clears all offsets.
+- `setNodeParent(node, parent)` retains the local transform and tracks of the child. Its model-space pose can change. Cycles and moving the virtual root are rejected. `resetHierarchy()` restores the original parents.
+- `vertices()` and `triangles()` return copies of bind positions and zero-based index triples. Use `vertices(posed=True)` for the currently deformed positions. All positions are model-local, before the instance's world transform.
+- `setVertex(index, pos)` and `setVertices(points)` edit bind positions while preserving UVs, indices and skin weights. Prefer a batch for many edits. The shader computes flat face normals after geometry edits.
+- `setMesh(vertices, triangles, uv=None)` replaces the topology of a single-part, single-material mesh without skin joints. UVs default to zero. For example, `cube.setMesh([(-1,0,0),(1,0,0),(0,1,0)], [(0,1,2)])` makes a triangle. `resetMesh()` restores the loaded geometry, normals and UVs.
+- Changes are per instance and in memory. Automatic collider dimensions and centers follow mesh edits. Explicit collider parameters stay fixed. Playback and hierarchy edits affect appearance and shadows. Move the physics body separately for locomotion.
+
+The importer reads node tracks and skin weights provided by Assimp. Use unique node names and bake constraints to transform keys when exporting. The player evaluates translation, quaternion rotation and scale. It uses linear blend skinning on the CPU and uploads a changed pose once for both raster passes. The first edit of a static model reads its buffers back from the GPU. Morph targets, automatic root motion, source-specific spline curves and saving edited models to disk are outside this build.
+
 ## 3D physics
 
 Physics is opt-in. Call `addPhysics()` on a loaded 3D model. Its existing position, rotation and scale define the collider. Keep a reference to every model you want to simulate, including the floor. Draw the objects normally. Physics runs independently of visibility.
@@ -243,7 +326,7 @@ finally:
 | `plane`, `quad` or `square` | Unit square in the XY plane |
 | `circle`, `triangle` | Flat shapes in a unit square in the XY plane |
 
-Models are centered on the origin. Use `pos`, `scale` and `rotation` as usual. A cube viewed straight on looks square. Rotate it or call `be.setWireframe(True)` to inspect its triangles. The renderer remains unlit. Instances of the same shape share the GPU mesh while keeping independent colors, textures and transforms.
+Models are centered on the origin. Use `pos`, `scale` and `rotation` as usual. A cube viewed straight on looks square. Rotate it or call `be.setWireframe(True)` to inspect its triangles. Lighting is enabled by default. Instances of the same shape share the GPU mesh until an instance needs its own pose or edited geometry.
 
 Every shape has UV coordinates. For example, `be.loadModel("cube", texture="brick.png")` maps the entire image onto each face. An explicit primitive texture must exist. `be.loadModel("plane", texture="photo.jpg")` fits the image into a square. `be.loadModel(texture="photo.jpg")` retains the image's aspect ratio. The original blank `be.loadModel()` still becomes invisible with `transparent=True`.
 
@@ -308,7 +391,7 @@ Both loaders take an optional `color=(r, g, b)` with values from 0 to 255. White
 
 Only the bare names above select built-in shapes, ignoring ASCII case. File paths such as `cube.obj`, `circle.png` and `assets/cube.glb` use the file loaders. For a file named exactly `cube` or `circle` in the working directory, pass `./cube` or `./circle`.
 
-## Load static models and textures
+## Load models and textures
 
 Use `loadModel()` after `start()`. Its first argument keeps the name `obj` for compatibility and accepts any supported model path. The filename extension selects the importer. For Blender, export a GLB with UVs and base color textures to keep the scene in one file.
 
@@ -325,11 +408,11 @@ Each call returns one model or HUD. Draw it with `.render()`. The model's positi
 | Model | Geometry and color |
 | --- | --- |
 | OBJ + MTL | Native OBJ reader. Supports `mtllib`, `usemtl`, `map_Kd`, `Kd`, `d` and `Tr`. Place the MTL and images alongside the model or in subdirectories. |
-| glTF 2.0 / GLB | Static mesh instances, node transforms, texture coordinates, base color factors and images. External buffers, data URIs and embedded GLB images are supported. |
-| FBX / COLLADA (.dae) / 3DS | Static triangle geometry with node transforms and diffuse images when the importer provides them. |
+| glTF 2.0 / GLB | Mesh instances, node and skeletal animation, texture coordinates, base color factors and images. External buffers, data URIs and embedded GLB images are supported. |
+| FBX / COLLADA (.dae) / 3DS | Triangle geometry, node transforms, diffuse images and animation channels when supplied by the importer. |
 | PLY / STL | Triangle geometry. PLY can supply UVs for an explicit texture. STL has no standard UV channel. |
 
-Assimp imports the non-OBJ formats. The engine uses positions, texture coordinates and triangle indices. It bakes each node's transform into the imported vertices. Skeletal animation, vertex colors and additional PBR material channels are outside this build. Export plain meshes without Draco compression. If an asset appears too large or small, set the model's `scale` to match its units.
+Assimp imports the non-OBJ formats. The engine uses positions, texture coordinates and triangle indices. It retains node hierarchies, animation channels and skin bindings. Vertex colors and additional PBR material channels are outside this build. Export plain meshes without Draco compression. If an asset appears too large or small, set the model's `scale` to match its units.
 
 ### Texture selection
 
@@ -418,6 +501,8 @@ bash Build.sh
 python3.12 -I -S smoke.py
 python3.12 -I -S tests/formats.py
 python3.12 -I -S tests/primitives.py
+python3.12 -I -S tests/physics.py
+python3.12 -I -S tests/animation.py
 python3.12 -I -S tests/audio.py
 ```
 
