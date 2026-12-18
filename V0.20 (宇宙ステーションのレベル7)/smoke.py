@@ -195,6 +195,29 @@ def check_events(be):
     be.windowMode("windowed")
     be.flip()
     assert be.windowSize() == (320, 240) and not be.windowResizable()
+    sdl.SDL_GetCurrentVideoDriver.restype = ctypes.c_char_p
+    if sdl.SDL_GetCurrentVideoDriver() == b"x11":
+        sdl.SDL_GL_GetCurrentWindow.restype = ctypes.c_void_p
+        sdl.SDL_GetWindowFlags.argtypes = [ctypes.c_void_p]
+        window = sdl.SDL_GL_GetCurrentWindow()
+        be.windowOpacity(0.75)
+        assert abs(be.windowOpacity()-0.75) < 0.01
+        be.windowOpacity(1)
+        for resizable in (True, False):
+            be.windowResizable(resizable)
+            for _ in range(10):
+                for mode, expected in (("fullscreen", 0x1001), ("borderless", 0),
+                                       ("exclusive", 1), ("windowed", 0)):
+                    be.windowMode(mode)
+                    be.flip()
+                    flags = sdl.SDL_GetWindowFlags(window)
+                    assert flags & 0x1001 == expected, (mode, hex(flags))
+                    if mode == "borderless":
+                        assert flags & 16, hex(flags)
+                    if mode == "windowed":
+                        assert not flags & 16 and bool(flags & 32) == resizable
+                        assert be.windowSize() == (320, 240)
+        print("X11_WINDOW_FLAGS_OK", sys.version.split()[0])
     print("WINDOW_OK", sys.version.split()[0], be.displayModes()[:1])
     push(0x100)  # SDL_QUIT
     be.flip()
@@ -253,6 +276,9 @@ with tempfile.TemporaryDirectory() as tmp:
     be.quit()
     be.quit()
     if "--events" in sys.argv:
+        be.start(mode="exclusive")
+        assert be.windowMode() == "exclusive"
+        be.quit()
         for mode in ("fullscreen", "borderless"):
             be.start(320, 240, mode=mode)
             assert be.windowMode() == mode

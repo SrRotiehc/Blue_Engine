@@ -58,7 +58,7 @@ finally:
 | `windowed` (default) | Ordinary window. Use `bordered=False` for a smaller undecorated window or `maximized=True` to start maximized. |
 | `fullscreen` | SDL desktop fullscreen at the current desktop resolution. |
 | `borderless` | Undecorated regular window sized to the monitor bounds. Panels and placement follow desktop policy. |
-| `exclusive` | Requests an SDL fullscreen display mode. At startup supply a supported width and height and optionally `refresh=144` in Hz. At runtime `windowMode("exclusive")` uses desktop dimensions. |
+| `exclusive` | Requests an SDL fullscreen display mode. Omit both dimensions for the desktop resolution, or supply a supported width and height and optionally `refresh=144` in Hz. |
 
 Call `windowMode()` to read the selected mode. `monitorCount()` returns the number of displays. Indices start at zero. `displayModes()` lists (width, height, Hz) tuples for the current display, or pass a monitor index. A refresh of zero uses the default. For example, use `be.windowMode("exclusive", 1920, 1080, 144)` only when listed. Unsupported combinations raise ValueError. Startup defaults remain 1600 by 800, "Blue Engine", fixed, bordered, monitor 0.
 

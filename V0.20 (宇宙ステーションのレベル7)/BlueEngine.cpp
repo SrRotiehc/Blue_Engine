@@ -833,7 +833,7 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
                 bool bordered=true,int refresh=0){
     if (g_glAlive) throw std::runtime_error("BlueEngine.start was already called");
     w_x=width; w_y=height;
-    blue::Window::validate({width,height});
+    if (mode!="exclusive" || width || height) blue::Window::validate({width,height});
     if (maximized && mode!="windowed") throw py::value_error("Maximize requires windowed mode");
     win={};
     win.resizable=resizable;
@@ -848,6 +848,11 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
 
     try{
         blue::Window::bounds(monitor);
+        if (mode=="exclusive" && !width && !height) {
+            auto desktop=blue::Window::select(monitor,{});
+            w_x=desktop.w;
+            w_y=desktop.h;
+        }
         auto center=SDL_WINDOWPOS_CENTERED_DISPLAY(monitor);
         g_window=SDL_CreateWindow(title.c_str(),center,center,w_x,w_y,SDL_WINDOW_OPENGL|SDL_WINDOW_SHOWN|
                                  (resizable?SDL_WINDOW_RESIZABLE:0)|(bordered?0:SDL_WINDOW_BORDERLESS)|
@@ -1249,12 +1254,17 @@ NB_MODULE(BlueEngine,m){
     m.doc()="BlueEngine: window, input, camera, models and audio controlled from Python";
     py::module_::import_("atexit").attr("register")(py::cpp_function(&engineQuit));
 
-    m.def("start", [](int w, int h, const std::string& title, bool resizable,
+    m.def("start", [](std::optional<int> w, std::optional<int> h, const std::string& title, bool resizable,
                        const std::string& mode,int monitor,bool maximized,bool bordered,int refresh) {
-        engineInit(w,h,title,resizable,mode,monitor,maximized,bordered,refresh);
+        bool desktop=mode=="exclusive" && !w && !h;
+        if (mode=="exclusive" && w.has_value()!=h.has_value())
+            throw py::value_error("Supply both dimensions or neither for exclusive fullscreen");
+        if ((w && *w<1) || (h && *h<1)) throw py::value_error("Window size must be positive");
+        engineInit(w.value_or(desktop?0:1600),h.value_or(desktop?0:800),title,resizable,
+                   mode,monitor,maximized,bordered,refresh);
         frame = {};
         updateFrame(true);
-    }, py::arg("width")=1600, py::arg("height")=800, py::arg("title")="Blue Engine", py::arg("resizable")=false,
+    }, py::arg("width").none()=py::none(), py::arg("height").none()=py::none(), py::arg("title")="Blue Engine", py::arg("resizable")=false,
        py::arg("mode")="windowed",py::arg("monitor")=0,py::arg("maximized")=false,
        py::arg("bordered")=true,py::arg("refresh")=0);
     m.def("quit", []() { frame.stopped = true; engineQuit(); });
