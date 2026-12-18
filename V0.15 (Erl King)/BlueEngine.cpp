@@ -9,9 +9,9 @@
 namespace py = nanobind;
 
 // The arrays produced by main.py are NumPy-owned, CPU-resident and contiguous.
-using FloatDataArray = py::ndarray<float, py::numpy, py::ndim<1>, py::c_contig, py::device::cpu>;
-using IndexDataArray = py::ndarray<std::uint32_t, py::numpy, py::ndim<1>, py::c_contig, py::device::cpu>;
-using RGBAImageArray = py::ndarray<std::uint8_t, py::numpy, py::shape<-1, -1, 4>, py::c_contig, py::device::cpu>;
+using FloatDataArray = py::ndarray<float, py::ndim<1>, py::c_contig, py::device::cpu>;
+using IndexDataArray = py::ndarray<std::uint32_t, py::ndim<1>, py::c_contig, py::device::cpu>;
+using RGBAImageArray = py::ndarray<std::uint8_t, py::shape<-1, -1, 4>, py::c_contig, py::device::cpu>;
 
 
 #include <SDL2/SDL.h>
