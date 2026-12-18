@@ -1,0 +1,118 @@
+name: Build and test V0.15 binary modules
+
+on:
+  push:
+    branches:
+      - test-v015-binaries
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libsdl2-dev libgl-dev
+
+      - name: Check CMake version
+        run: cmake --version
+
+      - name: Install Python build/runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "nanobind>=3.0" numpy pillow
+
+      - name: Compile
+        run: |
+          cd "V0.15 (Erl King)"
+          bash Build.sh
+
+      - name: Verify binary file and ABI tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh "V0.15 (Erl King)/Compilations"/BlueEngine*.so
+          if [[ "${{ matrix.python }}" == "3.11" ]]; then
+            test -f "V0.15 (Erl King)/Compilations/BlueEngine.cpython-311-x86_64-linux-gnu.so"
+          else
+            test -f "V0.15 (Erl King)/Compilations/BlueEngine.abi3.so"
+            readelf -d "V0.15 (Erl King)/Compilations/BlueEngine.abi3.so" | grep -q NEEDED
+            ! readelf -Ws "V0.15 (Erl King)/Compilations/BlueEngine.abi3.so" | grep -E 'Py(?!_LIMITED_API)' >/dev/null
+          fi
+
+      - name: Smoke-test module import
+        env:
+          PYTHONPATH: V0.15 (Erl King)/Compilations
+        run: |
+          python - <<'PY'
+          import BlueEngine
+          assert callable(BlueEngine.start)
+          assert callable(BlueEngine.ver)
+          assert hasattr(BlueEngine, "camera")
+          BlueEngine.ver()
+          print("IMPORT_OK", BlueEngine.__file__)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BlueEngine-${{ matrix.python }}
+          path: V0.15 (Erl King)/Compilations/BlueEngine*.so
+          if-no-files-found: error
+          retention-days: 30
+
+  abi3-compatibility:
+    name: Test abi3 on Python ${{ matrix.python }}
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: BlueEngine-3.12
+          path: V0.15 (Erl King)/Compilations
+
+      - name: Install runtime dependencies
+        run: python -m pip install numpy pillow
+
+      - name: Confirm ABI3 binary is selected
+        env:
+          PYTHONPATH: V0.15 (Erl King)/Compilations
+        run: |
+          python - <<'PY'
+          import importlib.machinery
+          import pathlib
+          import sys
+          import BlueEngine
+          module = pathlib.Path(BlueEngine.__file__).name
+          assert module == "BlueEngine.abi3.so", module
+          assert "abi3" in importlib.machinery.EXTENSION_SUFFIXES[0] or any(
+              "abi3" in suffix for suffix in importlib.machinery.EXTENSION_SUFFIXES
+          )
+          assert callable(BlueEngine.start)
+          assert callable(BlueEngine.ver)
+          BlueEngine.ver()
+          print("ABI3_IMPORT_OK", sys.version, BlueEngine.__file__)
+          PY
