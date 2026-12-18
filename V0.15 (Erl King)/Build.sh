@@ -98,13 +98,41 @@ find "$OUTPUT_DIR" -maxdepth 1 -type f \
     -printf '  %f\n' | sort
 
 echo
-echo "[test] Checking all installed interpreters from Python 3.12 to 3.15."
-for minor in 12 13 14 15; do
+echo "[test] Checking the selected interpreters and other installed CPython versions."
+check_extension() {
+    local interpreter="$1"
+    local expected="$2"
+    "$interpreter" - "$OUTPUT_DIR" "$expected" <<'PYTEST'
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(directory))
+import BlueEngine
+
+actual = Path(BlueEngine.__file__).resolve()
+expected = directory / sys.argv[2]
+if actual != expected:
+    raise SystemExit(f"Expected {expected}, loaded {actual}")
+print("  OK:", sys.version.split()[0], actual)
+PYTEST
+}
+
+suffix="$("$PY311" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')"
+check_extension "$PY311" "BlueEngine$suffix"
+check_extension "$PY312" "BlueEngine.abi3.so"
+for minor in 13 14 15; do
     interpreter="python3.$minor"
-    if command -v "$interpreter" >/dev/null 2>&1; then
-        PYTHONPATH="$OUTPUT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$interpreter" -c \
-            'import BlueEngine; print("  OK:", __import__("sys").version.split()[0], BlueEngine.__file__)'
-    else
+    if ! command -v "$interpreter" >/dev/null 2>&1; then
         echo "  [skip] $interpreter is not installed."
+    elif ! "$interpreter" -c '
+import sys, sysconfig
+sys.exit(sys.implementation.name != "cpython" or bool(sysconfig.get_config_var("Py_GIL_DISABLED")))
+'; then
+        echo "  [skip] $interpreter is not a GIL-enabled CPython."
+    elif ! "$interpreter" -c 'import numpy, PIL' 2>/dev/null; then
+        echo "  [skip] Install NumPy and Pillow in $interpreter to test this interpreter."
+    else
+        check_extension "$interpreter" "BlueEngine.abi3.so"
     fi
 done
