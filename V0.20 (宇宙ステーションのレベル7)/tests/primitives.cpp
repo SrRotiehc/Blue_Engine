@@ -77,6 +77,12 @@ void checkHudGeometry() {
     assert((polygon.size == Pixel{40,40} && polygon.pos == Pixel{10,20}));
     polygon.rot = 90;
     close(polygon.points(), {{10,20},{20,60},{50,30}});
+    polygon.setPivot({1,0});
+    close(polygon.points(), {{50,20},{60,60},{90,30}});
+    rejects([&]{ polygon.setPivot({-1,0}); });
+    rejects([&]{ polygon.setPivot({0,1.01}); });
+    rejects([&]{ polygon.setPivot({0,std::numeric_limits<double>::quiet_NaN()}); });
+    assert((polygon.pivot == Pixel{1,0}));
     polygon.setPoints(original);
     rejects([&]{ polygon.setPoints({{1,2},{2,3},{3,4}}); });
     rejects([&]{ polygon.setPoints({{0,0},{1,1},{1,1}}); });
@@ -99,6 +105,17 @@ void checkHudGeometry() {
     rejects([&]{ line.setPoints({{1,2},{1,std::numeric_limits<double>::infinity()}}); });
     rejects([&]{ line.setThickness(0); });
     assert(line.thickness() == 7.25);
+    // A line's extra rotation acts around a point in its original direction.
+    line.setPoints({{16,24},{46,64}});
+    line.setPivot({0,0.5});
+    line.rot = 90;
+    close(line.points(), {{16,24},{56,-6}});
+    line.setPivot({1,0.5});
+    close(line.points(), {{6,94},{46,64}});
+    line.setPivot({0,0});
+    auto before = line.points();
+    line.setThickness(17);
+    close(line.points(), before);
     std::cout << "HUD_GEOMETRY_OK\n";
 }
 
@@ -114,7 +131,9 @@ int main() {
     assert(hudPrimitive("POLYGON").shape == HudShape::Polygon);
     assert(hudPrimitive("line").shape == HudShape::Line);
     assert(hudPrimitive("capsule").shape == HudShape::Capsule);
-    assert(hudPrimitive("rectangle").width == 128);
+    assert(hudPrimitive("square").shape == HudShape::Square);
+    for (auto name : {"rectangle", "rect", "diamond", "RECT", "Diamond"})
+        assert(hudPrimitive(name).shape == HudShape::Image);
     check("cube",12);
     check("sphere",48*46);
     check("capsule",48*48);

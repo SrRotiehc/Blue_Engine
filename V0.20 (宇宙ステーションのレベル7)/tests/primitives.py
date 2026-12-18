@@ -90,14 +90,14 @@ def models(root):
 
 
 def huds(root):
-    for name in ("square", "rectangle", "rect", "circle", "capsule", "diamond", "ring"):
+    for name in ("square", "circle", "capsule", "ring"):
         hud = be.loadHud(name, color=red, transparent=False)
         assert isinstance(hud, be.Hud)
-        w = 128 if name in ("rectangle", "rect", "capsule") else 64
+        w = 128 if name == "capsule" else 64
         assert hud.imageSize() == hud.size() == (w, 64)
         hud.render(pos=(20, 20), size=(80, 80))
         assert pixel(60, 60) == (black if name == "ring" else red), name
-        assert pixel(22, 22) == (red if name in ("square", "rectangle", "rect") else black), name
+        assert pixel(22, 22) == (red if name == "square" else black), name
         assert pixel(60, 27) == red, name
         if name == "circle":
             assert pixel(32, 32) == red and pixel(30, 30) == black
@@ -139,8 +139,72 @@ def check_points(hud, expected):
     assert all(math.dist(p, q) < 1e-6 for p, q in zip(actual, expected)), (actual, expected)
 
 
+def hud_rotation(root):
+    # A single square covers both the old rectangle and diamond use cases.
+    tile = be.loadHud("square", pos=(80, 50), size=(80, 80), rotation=45, color=red)
+    assert tile.pivot() == (0.5, 0.5) and tile.rotation() == 45
+    tile.render()
+    assert pixel(82, 52) == black and pixel(120, 40) == red
+    assert any(0 < pixel(x, 60)[0] < 255 for x in range(86, 112))
+    be.flip()
+    tile.rotate(-45)
+    tile.render()
+    assert tile.rotation() == 0 and pixel(82, 52) == red and pixel(120, 40) == black
+    be.flip()
+    tile.render(pos=(70, 80), size=(100, 20))
+    assert pixel(80, 90) == red and pixel(120, 50) == black
+    be.flip()
+    tile.rotate(810)
+    tile.render()
+    assert tile.rotation() == 90 and pixel(80, 90) == black and pixel(120, 50) == red
+    be.flip()
+    tile.rotation(360)
+    assert tile.rotation() == 0
+    tile.rotate(90, pivot=(0, 0.5))
+    tile.render()
+    assert pixel(70, 30) == red and pixel(120, 90) == black
+    be.flip()
+    for bad in ((-1, 0), (0, 1.01), (float("nan"), 0)):
+        rejects(ValueError, tile.rotate, 40, pivot=bad)
+        rejects(ValueError, tile.render, pos=(9, 9), rotation=180, pivot=bad)
+        rejects(ValueError, be.loadHud, "square", pivot=bad)
+    rejects(ValueError, tile.rotation, 361, pivot=(1, 0.5))
+    rejects(ValueError, tile.rotate, float("inf"))
+    assert tile.pos() == (70, 80) and tile.rotation() == 90 and tile.pivot() == (0, 0.5)
+
+    # Check the same transform on curved shapes and an image with distinct halves.
+    for name in ("circle", "ring", "capsule"):
+        shape = be.loadHud(name, pos=(70, 74), size=(100, 32), color=blue)
+        shape.render(rotation=90)
+        assert pixel(120, 48) == blue and pixel(78, 90) == black, name
+        be.flip()
+    image = be.loadHud(str(root / "circle.tga"), pos=(70, 70), size=(100, 40))
+    image.rotation(90)
+    image.render()
+    assert pixel(107) == red and pixel(133) == blue
+    be.flip()
+
+    # Screen coordinates returned to Python must match the rendered pixels.
+    poly = be.loadHud("polygon", points=[(60, 135), (130, 135), (60, 165)], pivot=(0, 0))
+    poly.rotate(90)
+    check_points(poly, [(60, 135), (60, 65), (90, 135)])
+    poly.render()
+    assert pixel(65, 100) == white and pixel(80, 150) == black
+    be.flip()
+    line = be.loadHud("line", points=[(70, 115), (100, 155)], thickness=6, color=green)
+    line.render(rotation=90, pivot=(0, 0.5))
+    check_points(line, [(70, 115), (110, 85)])
+    assert pixel(90, 100) == green and pixel(85, 135) == black
+    be.flip()
+    line.pivot((1, 0.5))
+    check_points(line, [(60, 185), (100, 155)])
+    line.rotation(0, pivot=(0.5, 0.5))
+    check_points(line, [(70, 115), (100, 155)])
+    print("HUD_ROTATION_OK", sys.version.split()[0])
+
+
 def custom_huds(root):
-    for name in ("ellipse", "triangle"):
+    for name in ("ellipse", "triangle", "rectangle", "rect", "diamond"):
         rejects(RuntimeError, be.loadHud, name)
         path = root / (name + ".tga")
         path.write_bytes((root / "circle.tga").read_bytes())
@@ -233,6 +297,7 @@ with TemporaryDirectory() as tmp:
         old_model = models(Path(tmp))
         old_hud = huds(Path(tmp))
         custom_huds(Path(tmp))
+        hud_rotation(Path(tmp))
     finally:
         be.quit()
     be.start(240, 180)

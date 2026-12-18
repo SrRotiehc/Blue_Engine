@@ -146,19 +146,36 @@ Primitive modelPrimitive(const std::string& name) {
 
 HudPreset hudPrimitive(const std::string& name) {
     auto s = key(name);
-    if (s == "square") return {HudShape::Rectangle};
-    if (s == "rectangle" || s == "rect") return {HudShape::Rectangle,128,64};
+    if (s == "square") return {HudShape::Square};
     if (s == "circle") return {HudShape::Circle};
     if (s == "ring") return {HudShape::Ring};
     if (s == "polygon") return {HudShape::Polygon,0,0};
     if (s == "line") return {HudShape::Line,128,2};
     if (s == "capsule") return {HudShape::Capsule,128,64};
-    if (s == "diamond") return {HudShape::Diamond};
     return {HudShape::Image,0,0};
 }
 
-double HudGeometry::angle() const {
-    return direction + rot * pi / 180.0;
+void HudGeometry::setPivot(Pixel value) {
+    for (double component : value)
+        if (!(component >= 0 && component <= 1))
+            throw std::invalid_argument("HUD pivot components must be between 0 and 1");
+    pivot = value;
+}
+
+HudTransform HudGeometry::transform() const {
+    double angle = direction + rot * pi / 180.0;
+    HudTransform t{{pos[0] + 0.5*size[0], pos[1] + 0.5*size[1]},
+                   std::cos(angle), std::sin(angle)};
+    if (rot == 0 || (pivot[0] == 0.5 && pivot[1] == 0.5)) return t;
+
+    // Keep the selected point fixed. For a line, its original direction
+    // already places the pivot on the segment before the extra turn.
+    double x = (pivot[0]-0.5)*size[0], y = (pivot[1]-0.5)*size[1];
+    double dc = std::cos(direction) - t.cosine;
+    double ds = std::sin(direction) - t.sine;
+    t.center[0] += dc*x + ds*y;
+    t.center[1] += dc*y - ds*x;
+    return t;
 }
 
 void HudGeometry::setPoints(const HudPoints& p) {
@@ -207,10 +224,10 @@ void HudGeometry::setPoints(const HudPoints& p) {
 HudPoints HudGeometry::points() const {
     if (shape != HudShape::Polygon && shape != HudShape::Line)
         throw std::invalid_argument("Only a HUD polygon or line has points");
-    double c = std::cos(angle()), s = std::sin(angle());
+    const auto t = transform();
     auto pixel = [&](double u, double v) -> Pixel {
         double x = (u-0.5)*size[0], y = (v-0.5)*size[1];
-        return {pos[0]+0.5*size[0]+c*x+s*y, pos[1]+0.5*size[1]+c*y-s*x};
+        return {t.center[0]+t.cosine*x+t.sine*y, t.center[1]+t.cosine*y-t.sine*x};
     };
     if (shape == HudShape::Line) return {pixel(0,0.5), pixel(1,0.5)};
     HudPoints result;
@@ -226,8 +243,18 @@ double HudGeometry::thickness() const {
 void HudGeometry::setThickness(double value) {
     if (!(value > 0 && value <= std::numeric_limits<int>::max()))
         throw std::invalid_argument("Line thickness must be a positive finite number of pixels");
-    pos[1] += (thickness()-value)*0.5; // keep the centerline and endpoints fixed
+    double old = thickness();
+    if (old == value) return;
+    if (rot == 0 || pivot[1] == 0.5) {
+        pos[1] += (old-value)*0.5;
+        size[1] = value;
+        return;
+    }
+    // Off-center pivots also move when the thickness changes.
+    auto before = transform().center;
     size[1] = value;
+    auto after = transform().center;
+    for (int axis=0; axis<2; ++axis) pos[axis] += before[axis]-after[axis];
 }
 
 MeshData makePrimitive(Primitive kind) {

@@ -81,8 +81,8 @@ Every shape has UV coordinates. For example, `be.loadModel("cube", texture="bric
 
 | Name | Default size in pixels |
 | --- | --- |
-| `circle`, `ring`, `square`, `diamond` | 64 × 64 |
-| `rectangle` or `rect`, `capsule` | 128 × 64 |
+| `circle`, `ring`, `square` | 64 × 64 |
+| `capsule` | 128 × 64 |
 | `line` | 128 × 2, or a segment between two points |
 | `polygon` | Bounding box of three required points |
 
@@ -105,9 +105,32 @@ bar.render()
 
 Read the current screen coordinates with `marker.points()` or `stroke.points()`. Replace them with `marker.points([(30, 20), (80, 35), (50, 90)])` or update and draw in one call with `stroke.render(points=[(10, 20), (90, 50)], thickness=3)`. New points set the position, dimensions and direction, and reset the extra rotation. Line thickness is preserved.
 
-When combined with points, `size` overrides the dimensions, `thickness` sets the final line width, and `pos` places the top-left corner of the unrotated quad. Rotation is counterclockwise about its center, relative to the direction defined by the points. `imageSize()` returns the original pixel dimensions. Use `opacity` to fade any shape. Its outline is preserved with `transparent=False`.
+When combined with points, `size` overrides the dimensions, `thickness` sets the final line width, and `pos` places the top-left corner of the unrotated quad. For a line, rotation is relative to the direction defined by the endpoints. `imageSize()` returns the original pixel dimensions. Use `opacity` to fade any shape. Its outline is preserved with `transparent=False`.
 
 The `triangle` and `ellipse` HUD presets have been removed. Use `polygon` with explicit points for a triangular HUD. `loadModel("triangle")` still creates a 3D model.
+
+### Rotate HUD shapes and images
+
+Each HUD has a rotation in degrees. Positive angles turn counterclockwise. `rotation=` and `.rotation(degrees)` set an angle from 0 to 360. `.rotate(degrees)` adds a signed turn, so it accepts negative values and multiple revolutions. `.rotation()` reads the current angle, with 360 wrapped to 0.
+
+Use `square` for a rectangle by choosing unequal dimensions. For a diamond, rotate an equal-sided square by 45 degrees. The old names `rectangle`, `rect` and `diamond` no longer select HUD shapes.
+
+```python
+# Create once after be.start()
+panel = be.loadHud("square", pos=(40, 80), size=(160, 60))
+tile = be.loadHud("square", pos=(260, 70), size=(80, 80), rotation=45)
+needle = be.loadHud("line", points=[(500, 110), (570, 110)], thickness=5, pivot=(0, 0.5))
+
+# Inside the game loop
+panel.render()
+tile.render()
+needle.rotate(-90 * be.deltaTime())
+needle.render()
+```
+
+By default the pivot is the center, `(0.5, 0.5)`. The two fractions run from 0 to 1 across the original width and height. Use `(0, 0)` for the top-left corner or `(0, 0.5)` for a line's first endpoint. The pivot follows changes in size. `pos()` still returns the top-left corner before rotation. For a square with side length `s` at 45 degrees, the visible width and height are both `s * sqrt(2)`.
+
+Read or set the pivot with `hud.pivot()` or `hud.pivot((0.5, 1))`. You can also pass `pivot=` to `loadHud`, `render`, `rotation` and `rotate`. A new pivot stays in effect until changed and applies to the entire current angle. For example, `panel.render(rotation=30, pivot=(0, 0))` draws the panel around its top-left corner. The same controls apply to images. A solid circle or ring looks unchanged when rotated around its center.
 
 ### Color and file paths
 

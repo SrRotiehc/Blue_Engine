@@ -363,12 +363,11 @@ struct Pipeline{
 Pipeline g_pipeline;
 
 //The HUD pipeline: draws 2D images over the screen. It is separate from the 3D pipeline because a HUD is not a 3D model:
-//no camera, no projection matrix, no depth. All the work of placing the image is done here, in the vertex shader:
-//the corners of a 0..1 square (the same 4 vertices for every HUD) are scaled to the size of the image, rotated around its
-//center, moved to the position and then converted from window pixels to the -1..1 screen space of OpenGL
+//The CPU supplies the center after pivot rotation. The vertex shader transforms
+//the four shared corners in pixels before converting them to OpenGL coordinates.
 const char* HUD_VERTEX_SHADER_SRC=R"GLSL(#version 330 core
 layout(location=1) in vec2 aCorner; //corner of the image: (0,0) = top-left, (1,1) = bottom-right
-uniform vec2 uPos;    //top-left corner of the image in window pixels (y goes down, like the mouse)
+uniform vec2 uCenter; //transformed center in window pixels, Y down
 uniform vec2 uSize;   //size in pixels
 uniform int uShape;
 uniform vec2 uRot;    //cosine and sine of the rotation (counterclockwise) around the center of the image
@@ -376,10 +375,10 @@ uniform vec2 uScreen; //size of the window in pixels
 out vec2 vUV;
 void main(){
     // Include a one-pixel fringe for antialiasing polygon and stroke boundaries.
-    float pad=(uShape==3 || uShape>=6) ? 1.0 : 0.0;
+    float pad=(uShape==1 || uShape==3 || uShape>=5) ? 1.0 : 0.0;
     vec2 local=(aCorner-0.5)*(uSize+2.0*pad);
     vec2 turned=vec2(local.x*uRot.x+local.y*uRot.y, local.y*uRot.x-local.x*uRot.y); //counterclockwise on a screen where y goes down
-    vec2 pixel=uPos+0.5*uSize+turned;                                                //position in the window
+    vec2 pixel=uCenter+turned;
     gl_Position=vec4(pixel.x/uScreen.x*2.0-1.0, 1.0-pixel.y/uScreen.y*2.0, 0.0, 1.0);
     vUV=aCorner+(2.0*aCorner-1.0)*pad/uSize;
 }
@@ -405,7 +404,6 @@ float edgeDistance(vec2 a, vec2 b, vec2 p) {
 
 // Work in local pixels to preserve line width and circular caps after rotation.
 float coverage(){
-    if (uShape==1) return 1.0;
     float d;
     float minimumWidth=1.0;
     if (uShape==3) {
@@ -414,19 +412,15 @@ float coverage(){
         float side=-sign(cross2(b-a,c-a));
         if (side==0.0) return 0.0;
         d=max(side*edgeDistance(a,b,p),max(side*edgeDistance(b,c,p),side*edgeDistance(c,a,p)));
-    } else if (uShape==6 || uShape==7) {
-        // A line has flat ends. The capsule radius is half the short side.
-        float radius=uShape==7 ? 0.5*min(uSize.x,uSize.y) : 0.0;
+    } else if (uShape==1 || uShape==5 || uShape==6) {
+        // Squares and lines have straight edges. Capsules use round ends.
+        float radius=uShape==6 ? 0.5*min(uSize.x,uSize.y) : 0.0;
         vec2 q=abs((vUV-0.5)*uSize)-0.5*uSize+radius;
         d=length(max(q,vec2(0)))+min(max(q.x,q.y),0.0)-radius;
     } else {
-        vec2 p=abs(vUV*2.0-1.0);
         minimumWidth=0.00001;
-        if (uShape==4) d=p.x+p.y-1.0;
-        else {
-            float r=length(p);
-            d=uShape==5 ? max(r-1.0,0.68-r) : r-1.0;
-        }
+        float r=length(vUV*2.0-1.0);
+        d=uShape==4 ? max(r-1.0,0.68-r) : r-1.0;
     }
     return clamp(0.5-d/max(fwidth(d),minimumWidth),0.0,1.0);
 }
@@ -442,12 +436,12 @@ void main(){
 
 struct HudPipeline{
     GLuint program=0;
-    GLint uPos=-1, uSize=-1, uRot=-1, uScreen=-1, uTex=-1, uOpacity=-1, uUseAlpha=-1, uShape=-1, uTint=-1;
+    GLint uCenter=-1, uSize=-1, uRot=-1, uScreen=-1, uTex=-1, uOpacity=-1, uUseAlpha=-1, uShape=-1, uTint=-1;
     GLint uCorners[3]={-1,-1,-1};
 
     void build(){
         program=Pipeline::makeProgram(HUD_VERTEX_SHADER_SRC,HUD_FRAGMENT_SHADER_SRC);
-        uPos=gl.GetUniformLocation(program,"uPos");
+        uCenter=gl.GetUniformLocation(program,"uCenter");
         uSize=gl.GetUniformLocation(program,"uSize");
         uRot=gl.GetUniformLocation(program,"uRot");
         uScreen=gl.GetUniformLocation(program,"uScreen");
@@ -651,11 +645,11 @@ void drawHud(Hud_set& h){
     double w=h.size[0], hgt=h.size[1];
     if (w<=0.0 || hgt<=0.0 || h.opacity<=0.0f) return; //nothing to see
 
-    double angle=h.angle();
+    const auto t=h.transform();
     g_hudPipeline.use();
-    gl.Uniform2f(g_hudPipeline.uPos,(float)h.pos[0],(float)h.pos[1]);
+    gl.Uniform2f(g_hudPipeline.uCenter,(float)t.center[0],(float)t.center[1]);
     gl.Uniform2f(g_hudPipeline.uSize,(float)w,(float)hgt);
-    gl.Uniform2f(g_hudPipeline.uRot,(float)cos(angle),(float)sin(angle));
+    gl.Uniform2f(g_hudPipeline.uRot,(float)t.cosine,(float)t.sine);
     gl.Uniform2f(g_hudPipeline.uScreen,(float)w_x,(float)w_y);
     gl.Uniform1f(g_hudPipeline.uOpacity,h.opacity);
     gl.Uniform1i(g_hudPipeline.uUseAlpha,h.transparent?1:0);
@@ -1161,12 +1155,19 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
     return md;
 }
 
+// Validate both parameters before committing either one.
+void setHudRotation(blue::HudGeometry& h, double degrees, const std::optional<blue::Pixel>& pivot) {
+    double value = checkAngle(degrees, "rotation");
+    if (pivot) h.setPivot(*pivot);
+    h.rot = value;
+}
+
 // Update point geometry before explicit transform overrides. All callers work
 // on a temporary or a new HUD, so an invalid update leaves the live object intact.
 void updateHudBounds(Hud_set& d, const std::optional<blue::Pixel>& pos,
                      const std::optional<blue::Pixel>& size, const std::optional<double>& rotation,
                      const std::optional<blue::HudPoints>& points, const std::optional<double>& thickness,
-                     bool initial = false) {
+                     const std::optional<blue::Pixel>& pivot, bool initial = false) {
     if (points) d.setPoints(*points);
     else if (initial && d.shape == blue::HudShape::Polygon)
         throw py::value_error("loadHud('polygon') requires points=[(x1,y1), (x2,y2), (x3,y3)]");
@@ -1185,7 +1186,7 @@ void updateHudBounds(Hud_set& d, const std::optional<blue::Pixel>& pos,
     }
     if (initial && !points) d.pos = {0,0};
     if (pos) d.pos = *pos;
-    if (rotation) d.rot = checkAngle(*rotation,"rotation");
+    if (rotation || pivot) setHudRotation(d, rotation.value_or(d.rot), pivot);
 }
 
 // A shape uses the same pixel space, transforms and draw order as a HUD image.
@@ -1193,7 +1194,8 @@ std::shared_ptr<Hud> engineLoadHud(const std::string& image, const std::optional
                                    const std::optional<blue::Pixel>& size, double rotation,
                                    double opacity, bool transparent, Color color,
                                    const std::optional<blue::HudPoints>& points,
-                                   const std::optional<double>& thickness) {
+                                   const std::optional<double>& thickness,
+                                   const std::optional<blue::Pixel>& pivot) {
     requireGL();
     if (image.empty()) throw std::runtime_error("loadHud needs an image path or a shape name");
     auto hud = std::make_shared<Hud>();
@@ -1208,7 +1210,7 @@ std::shared_ptr<Hud> engineLoadHud(const std::string& image, const std::optional
         d.imgH = preset.height;
     }
     d.size = {double(d.imgW), double(d.imgH)};
-    updateHudBounds(d, pos, size, rotation, points, thickness, true);
+    updateHudBounds(d, pos, size, rotation, points, thickness, pivot, true);
     d.opacity = float(std::min(1.0,std::max(0.0,opacity)));
     d.transparent = transparent;
 
@@ -1378,13 +1380,23 @@ NB_MODULE(BlueEngine,m){
                  if (!(v[0]>=0.0) || !(v[1]>=0.0)) throw py::value_error("The size of a HUD cannot be negative");
                  h.data.size[0]=v[0]; h.data.size[1]=v[1]; },py::arg("wh"))
         .def("rotation",[](const Hud& h){ return h.data.rot; })
-        .def("rotation",[](Hud& h,double degrees){ h.data.rot=checkAngle(degrees,"rotation"); },py::arg("degrees")) //0 to 360, counterclockwise
+        .def("rotation",[](Hud& h,double degrees,const std::optional<blue::Pixel>& pivot){
+                 setHudRotation(h.data, degrees, pivot);
+             },py::arg("degrees"),py::arg("pivot")=py::none(),
+             "Set an absolute HUD angle in degrees from 0 to 360, counterclockwise.")
+        .def("pivot",[](const Hud& h){ return std::make_tuple(h.data.pivot[0],h.data.pivot[1]); })
+        .def("pivot",[](Hud& h,blue::Pixel p){ h.data.setPivot(p); },py::arg("pivot"),
+             "Set the rotation pivot as fractions of width and height. The default is (0.5, 0.5).")
         .def("opacity",[](const Hud& h){ return h.data.opacity; })
         .def("opacity",[](Hud& h,double value){ h.data.opacity=(float)std::min(1.0,std::max(0.0,value)); },py::arg("value"))
         .def("transparent",[](const Hud& h){ return h.data.transparent; })
         .def("transparent",[](Hud& h,bool on){ h.data.transparent=on; },py::arg("on"))
         .def("move",[](Hud& h,double x,double y){ h.data.pos[0]+=x; h.data.pos[1]+=y; },py::arg("x")=0.0,py::arg("y")=0.0)
-        .def("rotate",[](Hud& h,double degrees){ h.data.rot=wrapAngle(h.data.rot+wrapAngle(checkTurn(degrees,"rotate"))); },py::arg("degrees")) //how much to turn: any number, the rotation read stays from 0 to 360
+        .def("rotate",[](Hud& h,double degrees,const std::optional<blue::Pixel>& pivot){
+                 const double delta = wrapAngle(checkTurn(degrees,"rotate"));
+                 setHudRotation(h.data, wrapAngle(h.data.rot+delta), pivot);
+             },py::arg("degrees"),py::arg("pivot")=py::none(),
+             "Turn by a signed number of degrees. Positive turns are counterclockwise.")
         .def("color",[](const Hud& h){ return colorTuple(h.data.color); })
         .def("color",[](Hud& h,const Color& rgb){ h.data.color=checkColor(rgb); },py::arg("color"))
         .def("points",[](const Hud& h) {
@@ -1401,9 +1413,10 @@ NB_MODULE(BlueEngine,m){
         .def("render",[](Hud& h,const std::optional<blue::Pixel>& pos,const std::optional<blue::Pixel>& size,
                          const std::optional<double>& rotation,const std::optional<double>& opacity,
                          const std::optional<bool>& transparent,const std::optional<Color>& color,
-                         const std::optional<blue::HudPoints>& points,const std::optional<double>& thickness){
+                         const std::optional<blue::HudPoints>& points,const std::optional<double>& thickness,
+                         const std::optional<blue::Pixel>& pivot){
                  auto next = h.data;
-                 updateHudBounds(next, pos, size, rotation, points, thickness);
+                 updateHudBounds(next, pos, size, rotation, points, thickness, pivot);
                  if (color) next.color = checkColor(*color);
                  if (opacity) next.opacity = float(std::min(1.0,std::max(0.0,*opacity)));
                  if (transparent) next.transparent = *transparent;
@@ -1411,7 +1424,7 @@ NB_MODULE(BlueEngine,m){
                  h.render(); },
              py::arg("pos")=py::none(),py::arg("size")=py::none(),py::arg("rotation")=py::none(),
              py::arg("opacity")=py::none(),py::arg("transparent")=py::none(),py::arg("color")=py::none(),
-             py::arg("points")=py::none(),py::arg("thickness")=py::none())
+             py::arg("points")=py::none(),py::arg("thickness")=py::none(),py::arg("pivot")=py::none())
         .def("unload",&Hud::unload);
 
     m.def("loadHud",&engineLoadHud,
@@ -1424,5 +1437,6 @@ NB_MODULE(BlueEngine,m){
           py::arg("color")=std::make_tuple(255,255,255),
           py::arg("points")=py::none(),
           py::arg("thickness")=py::none(),
-          "Load an image or HUD shape in pixels. A polygon requires three points. A line accepts two.");
+          py::arg("pivot")=py::none(),
+          "Load a HUD image or shape. Rotation is in degrees around the center or a normalized pivot.");
 }
