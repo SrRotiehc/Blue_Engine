@@ -64,8 +64,12 @@ Sound decodeFile(const unsigned char* data, std::size_t size) {
         });
     }
     if (starts("fLaC")) {
+        // The first open initializes dr_flac's process-wide CPU feature flags.
+        static std::mutex flacOpen;
+        std::unique_lock<std::mutex> lock(flacOpen);
         std::unique_ptr<drflac, decltype(&drflac_close)> flac(
             drflac_open_memory(data, size, nullptr), drflac_close);
+        lock.unlock();
         if (!flac) throw std::runtime_error("Invalid FLAC file");
         return decode(flac->sampleRate, flac->channels, [&](float* out, unsigned n) {
             return drflac_read_pcm_frames_f32(flac.get(), n, out);

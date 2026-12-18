@@ -132,6 +132,9 @@ jobs:
             read -r ext rate codec nc <<< "$spec"
             ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=440:sample_rate=$rate:duration=0.5" -ac "$nc" -c:a "$codec" "$RUNNER_TEMP/tones/tone.$ext"
           done
+          c++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I.build/audio-codecs tests/audio.cpp src/{Audio,AudioDecode}.cpp $(pkg-config --cflags --libs sdl2) -o "$RUNNER_TEMP/audio"
+          SDL_AUDIODRIVER=dummy UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/audio" "$RUNNER_TEMP/tones"
           for v in 3.11 3.12 3.13 3.14 3.15; do
             python$v -I -S -u -X faulthandler tests/audio.py "$RUNNER_TEMP/tones"
           done
