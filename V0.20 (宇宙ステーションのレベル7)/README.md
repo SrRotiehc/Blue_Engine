@@ -32,29 +32,63 @@ finally:
 
 ## What changed
 
-- `src/Obj.cpp` reads OBJ positions, UVs and faces into interleaved float vertices and 32-bit indices. It preserves UV seams, negative indices, polygon fans and repeat wrapping for tiled UVs. Normals and materials are ignored as in V0.15.
+- `src/Obj.cpp` reads OBJ positions, UVs and faces into interleaved float vertices and 32-bit indices. It preserves UV seams, negative indices, polygon fans and repeat wrapping for tiled UVs. The native reader now associates faces with their MTL materials.
 - `src/Image.cpp` owns the RGBA8 storage for models and HUDs. It extends edge colors by two pixels without changing alpha. Texture uploads release CPU buffers once OpenGL has copied them.
 - `src/Png.cpp` handles PNG chunks, CRCs, filters, palettes, transparency and Adam7 in the engine. It uses zlib for DEFLATE. `src/Jpeg.cpp` decodes JPEG into the same storage with libjpeg-turbo.
 - `flip()` accumulates SDL input in C++ and measures frame time after the frame limiter. Only an explicit call to `_pollRaw()` constructs a Python list of event tuples. The first frame uses 1/60 second and subsequent deltas are capped at 0.1 seconds.
 - `src/Gpu.cpp` implements Linux PCI discovery, PRIME selection and restoration of the previous environment. Select a GPU with `setGPU(index)` before `start()`. Use `gpuName()` after startup to check the renderer.
 
+## Load static models and textures
+
+Use `loadModel()` after `start()`. Its first argument keeps the name `obj` for compatibility and accepts any supported model path. The filename extension selects the importer. For Blender, export a GLB with UVs and base color textures to keep the scene in one file.
+
+```python
+scene = be.loadModel("assets/room.glb")
+car = be.loadModel(obj="assets/car.fbx", texture="paint.dds")
+sign = be.loadModel("assets/sign.obj", transparent=True)
+poster = be.loadModel(texture="poster.webp")
+icon = be.loadHud("icon.ktx2", pos=(16, 16))
+```
+
+Each call returns one model or HUD. Draw it with `.render()`. The model's position, scale and rotation affect all of its parts together.
+
+| Model | Geometry and color |
+| --- | --- |
+| OBJ + MTL | Native OBJ reader. Supports `mtllib`, `usemtl`, `map_Kd`, `Kd`, `d` and `Tr`. Place the MTL and images alongside the model or in subdirectories. |
+| glTF 2.0 / GLB | Static mesh instances, node transforms, texture coordinates, base color factors and images. External buffers, data URIs and embedded GLB images are supported. |
+| FBX / COLLADA (.dae) / 3DS | Static triangle geometry with node transforms and diffuse images when the importer provides them. |
+| PLY / STL | Triangle geometry. PLY can supply UVs for an explicit texture. STL has no standard UV channel. |
+
+Assimp imports the non-OBJ formats. The engine uses positions, texture coordinates and triangle indices. It bakes each node's transform into the imported vertices. Normals, lighting, skeletal animation, vertex colors, normal maps and other PBR channels are outside this build. Export plain meshes without Draco compression. If an asset appears too large or small, set the model's `scale` to match its units.
+
+### Texture selection
+
+- With no explicit texture, each material uses its own base color or diffuse texture if available. The engine shares repeated images within the model and draws material ranges from a single vertex and index buffer.
+- Passing `texture=` replaces the imported color and texture for every part. An image needs UV coordinates. Use `transparent=True` to enable alpha blending and material opacity.
+- Keep automatically referenced files inside the model directory or its subdirectories. A texture path supplied directly to Python is relative to the game's working directory or absolute.
+- A missing optional image leaves the model visible with its color. Invalid geometry, HUD images and standalone plane textures raise `RuntimeError`.
+
 ### Supported texture files
 
-| Format | Support |
+| Format | Supported data |
 | --- | --- |
 | PNG | Grayscale, RGB, indexed, grayscale with alpha and RGBA, including interlaced images |
 | JPEG | Grayscale and RGB/YCbCr, baseline and progressive |
 | BMP | Uncompressed 24-bit and 32-bit RGB |
 | TGA | 24-bit and 32-bit true color, uncompressed or RLE |
+| WebP | Static, lossy or lossless, including alpha |
+| DDS | Legacy or DX10 header, common 8-bit uncompressed channels and BC1–BC7 blocks, including DXT1, DXT3 and DXT5 |
+| KTX / KTX2 | Little-endian 2D textures with common unsigned 8-bit channels or BC blocks. No Basis Universal, supercompression, ASTC or ETC. |
+| Radiance HDR | Y-major RGBE data, flat or scanline RLE. Converted to 8-bit sRGB for display. |
 
-Both `loadModel` and `loadHud` use this list. Convert other Pillow formats such as WebP, TIFF and GIF to PNG before using this build. The engine accepts files up to 256 MiB and textures up to 67,108,864 pixels, subject to the OpenGL device limit per dimension. Invalid models, HUD images and standalone plane textures raise `RuntimeError`. If a valid OBJ has an unreadable optional texture, the engine keeps the model visible without the texture and reports the reason on stderr.
+`loadModel` and `loadHud` share the same RGBA8 pipeline. For DDS and KTX, the engine decodes the largest 2D mip level on the CPU. Cube maps, arrays and volume textures are unsupported. BC4 and BC5 use unsigned channels. HDR and BC6H lose values outside the display range. This build does not provide HDR lighting. The maximum encoded image size is 256 MiB. A decoded image can contain up to 67,108,864 pixels, subject to the OpenGL driver limit per dimension.
 
 ## Build
 
-Use a compiler with C++17 floating-point `std::from_chars`, CMake 3.26+, pkg-config, CPython 3.11 and 3.12 with headers, SDL2, OpenGL, zlib and the TurboJPEG development files. Install the native development packages for your distribution.
+Use a compiler with C++17 floating-point `std::from_chars`, CMake 3.26+, pkg-config, CPython 3.11 and 3.12 with headers, SDL2, OpenGL, zlib, Assimp 5.2 or newer, libwebp and the TurboJPEG development files. Install the native development packages for your distribution.
 
-- Fedora — `sudo dnf install gcc-c++ cmake pkgconf-pkg-config SDL2-devel mesa-libGL-devel zlib-ng-compat-devel turbojpeg-devel`
-- Debian or Ubuntu — `sudo apt install build-essential cmake pkg-config libsdl2-dev libgl-dev zlib1g-dev libturbojpeg0-dev`
+- Fedora — `sudo dnf install gcc-c++ cmake pkgconf-pkg-config SDL2-devel mesa-libGL-devel zlib-ng-compat-devel turbojpeg-devel assimp-devel libwebp-devel`
+- Debian or Ubuntu — `sudo apt install build-essential cmake pkg-config libsdl2-dev libgl-dev zlib1g-dev libturbojpeg0-dev libassimp-dev libwebp-dev`
 
 From the V0.20 directory, run the following with both Python interpreters available.
 
@@ -62,10 +96,11 @@ From the V0.20 directory, run the following with both Python interpreters availa
 python3.12 -m pip install nanobind==3.1.0
 bash Build.sh
 python3.12 -I -S smoke.py
+python3.12 -I -S tests/formats.py
 ```
 
 You can also pass two interpreter paths to `bash Build.sh /path/to/python3.11 /path/to/python3.12`. The builder checks which file each available interpreter loads with Python site packages disabled. Use a graphical session for the rendering test, or run `xvfb-run -a python3.12 -I -S smoke.py --events` with Mesa and Xvfb for the automated input checks.
 
-Local builds use the system TurboJPEG shared library by default. Install its matching runtime alongside the other system libraries. The CI build links libjpeg-turbo 3.2.2 into both modules. To reproduce it, build the codec with `-DCMAKE_POSITION_INDEPENDENT_CODE=ON`, set `CMAKE_PREFIX_PATH` to the prefix containing its headers and static library and run `BLUEENGINE_STATIC_JPEG=ON bash Build.sh` in a clean build directory.
+Local builds normally link the system Assimp, WebP and TurboJPEG shared libraries. Install their matching runtimes when distributing those builds. The [Linux workflow](../.github/workflows/v020.yml) builds position-independent archives of Assimp 6.0.6, the libwebp 1.6.0 decoder and libjpeg-turbo 3.2.2 into both modules. It checks that the resulting binaries can run without these shared libraries. The BC decoder is the unmodified [bcdec 0.985](https://github.com/iOrange/bcdec/tree/80859ed3b7afb1c527a2a99d70c61457bea72d0c) header.
 
 This software is based in part on the work of the Independent JPEG Group. See [third-party notices](Compilations/THIRD_PARTY_NOTICES.txt).

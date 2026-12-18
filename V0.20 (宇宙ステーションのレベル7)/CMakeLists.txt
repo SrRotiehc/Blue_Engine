@@ -47,7 +47,7 @@ else()
     set(JPEG_CODEC "${TURBOJPEG_LIBRARY}")
 endif()
 
-set(ENGINE_SOURCES BlueEngine.cpp src/Gpu.cpp src/Obj.cpp src/Scene.cpp src/Image.cpp src/Png.cpp src/Jpeg.cpp)
+set(ENGINE_SOURCES BlueEngine.cpp src/Gpu.cpp src/Obj.cpp src/Scene.cpp src/Image.cpp src/Container.cpp src/Png.cpp src/Jpeg.cpp)
 if(BLUEENGINE_STABLE_ABI)
     nanobind_add_module(BlueEngine NB_STATIC STABLE_ABI ${ENGINE_SOURCES})
 else()

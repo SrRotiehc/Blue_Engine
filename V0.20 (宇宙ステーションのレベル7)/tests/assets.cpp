@@ -92,5 +92,31 @@ int main(int argc, char** argv) {
         rejects([&] { blue::decodePng(Bytes(palette.begin(),palette.begin()+n),8); });
     palette[16] ^= 1;
     rejects([&] { blue::decodePng(palette,8); });
+    // Partial BC blocks must not write past the right or bottom edge.
+    auto put = [](Bytes& bytes, std::size_t offset, unsigned v) {
+        for (int i=0; i<4; ++i) bytes.at(offset+i) = (v >> (8*i)) & 255;
+    };
+    for (auto id : {71,74,77,80,83,95,96,98}) {
+        const unsigned length = (id==71 || id==80) ? 8 : 16;
+        Bytes dds(148 + 2*length);
+        put(dds,0,0x20534444); put(dds,4,124); put(dds,12,3); put(dds,16,5);
+        put(dds,76,32); put(dds,80,4); put(dds,84,0x30315844); put(dds,128,id);
+        put(dds,132,3); put(dds,140,1);
+        for (std::size_t n=148;n<dds.size();++n) dds[n]=std::uint8_t(13*n);
+        auto pixels=blue::decodeImage(dds,16);
+        assert(pixels.width==5 && pixels.height==3 && pixels.rgba.size()==5*3*4);
+        dds.pop_back();
+        rejects([&] { blue::decodeImage(dds,16); });
+    }
+    Bytes ktx{171,75,84,88,32,50,48,187,13,10,26,10};
+    ktx.resize(108);
+    put(ktx,12,37); put(ktx,16,1); put(ktx,20,1); put(ktx,24,1);
+    put(ktx,36,1); put(ktx,40,1); put(ktx,80,104); put(ktx,88,4); put(ktx,96,4);
+    assert(blue::decodeImage(ktx,16).rgba.size()==4);
+    for (auto offset : {20,24,28,32,36,40,44,56,60,80,84,88,92,96,100}) {
+        auto invalid=ktx;
+        put(invalid,offset,0xffffffffu);
+        rejects([&] { blue::decodeImage(invalid,16); });
+    }
     std::cout << "NATIVE_ASSETS_OK\n";
 }

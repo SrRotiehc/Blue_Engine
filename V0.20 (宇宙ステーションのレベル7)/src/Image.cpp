@@ -4,6 +4,8 @@
 #include <array>
 #include <cstring>
 #include <fstream>
+#include <cmath>
+#include <sstream>
 #include <webp/decode.h>
 #include <stdexcept>
 
@@ -63,6 +65,74 @@ namespace {
 unsigned le16(const Byte* p) { return p[0] | (unsigned(p[1]) << 8); }
 unsigned le32(const Byte* p) { return le16(p) | (le16(p+2) << 16); }
 
+// Radiance RGBE to the engine's existing display-referred RGBA8 storage.
+// Support flat pixels and modern per-channel RLE. No environment lighting.
+Image radiance(const Bytes& bytes, unsigned limit) {
+    std::size_t pos = 0;
+    auto line = [&]() {
+        auto start = pos;
+        while (pos < bytes.size() && bytes[pos]!='\n' && pos-start<4096) ++pos;
+        if (pos>=bytes.size() || bytes[pos]!='\n') throw std::runtime_error("Bad Radiance header");
+        std::string result(reinterpret_cast<const char*>(bytes.data()+start),pos-start);
+        ++pos;
+        if (!result.empty() && result.back()=='\r') result.pop_back();
+        return result;
+    };
+    auto magic = line();
+    if (magic!="#?RADIANCE" && magic!="#?RGBE") throw std::runtime_error("Invalid Radiance magic");
+    bool rgbe = false;
+    for (auto item=line(); !item.empty(); item=line()) rgbe |= item=="FORMAT=32-bit_rle_rgbe";
+    std::istringstream resolution(line());
+    std::string yAxis,xAxis;
+    unsigned w=0,h=0;
+    if (!rgbe || !(resolution >> yAxis >> h >> xAxis >> w) ||
+        (yAxis!="-Y" && yAxis!="+Y") || (xAxis!="+X" && xAxis!="-X"))
+        throw std::runtime_error("Expected Y-major Radiance RGBE");
+    Image image;
+    image.allocate(w,h,limit);
+    Bytes row(w*4);
+    auto read = [&]() -> Byte {
+        if (pos==bytes.size()) throw std::runtime_error("Truncated RGBE data");
+        return bytes[pos++];
+    };
+    for (unsigned j=0; j<h; ++j) {
+        if (w>=8 && w<=32767 && bytes.size()-pos>=4 && bytes[pos]==2 && bytes[pos+1]==2 &&
+            (bytes[pos+2]&128)==0) {
+            unsigned width=256u*bytes[pos+2]+bytes[pos+3];
+            if (width!=w) throw std::runtime_error("Invalid RGBE scanline width");
+            pos += 4;
+            for (unsigned c=0; c<4; ++c) {
+                unsigned i=0;
+                while (i<w) {
+                    unsigned packet=read();
+                    unsigned n=packet>128 ? packet-128 : packet;
+                    if (!n || n>w-i) throw std::runtime_error("Invalid RGBE run");
+                    Byte repeated=packet>128 ? read() : 0;
+                    for (unsigned k=0; k<n; ++k,++i) row[4*i+c]=packet>128 ? repeated : read();
+                }
+            }
+        } else {
+            if (bytes.size()-pos<row.size()) throw std::runtime_error("Truncated RGBE row");
+            std::memcpy(row.data(),bytes.data()+pos,row.size());
+            pos+=row.size();
+        }
+        unsigned y=yAxis=="-Y" ? j : h-1-j;
+        for (unsigned i=0;i<w;++i) {
+            unsigned x=xAxis=="+X" ? i : w-1-i;
+            Byte* dst=image.rgba.data()+4*(std::size_t(y)*w+x);
+            int exponent=row[4*i+3];
+            for (int c=0; c<3; ++c) {
+                float v = exponent ? std::ldexp(float(row[4*i+c]),exponent-136) : 0.f;
+                v = std::min(1.f,v);
+                float srgb = v<=0.0031308f ? 12.92f*v : 1.055f*std::pow(v,1.f/2.4f)-0.055f;
+                dst[c]=static_cast<Byte>(srgb*255.f+0.5f);
+            }
+            dst[3]=255;
+        }
+    }
+    return image;
+}
+
 Image bitmap(const Bytes& bytes, unsigned limit) {
     auto* p = bytes.data();
     if (bytes.size() < 54 || le32(p+14) < 40 || le16(p+26) != 1 ||
@@ -121,7 +191,10 @@ Image decodeImage(const Bytes& bytes, unsigned limit) {
     if (bytes.size() < 2 || bytes.size() > 256u*1024*1024)
         throw std::runtime_error("Invalid image size");
     Image image;
-    if (bytes.size() >= 12 && !std::memcmp(bytes.data(),"RIFF",4) &&
+    if (bytes.size() >= 4 && (!std::memcmp(bytes.data(),"DDS ",4) ||
+                              !std::memcmp(bytes.data(),"\xabKTX",4))) {
+        image = decodeContainer(bytes, limit);
+    } else if (bytes.size() >= 12 && !std::memcmp(bytes.data(),"RIFF",4) &&
         !std::memcmp(bytes.data()+8,"WEBP",4)) {
         WebPBitstreamFeatures info{};
         if (WebPGetFeatures(bytes.data(),bytes.size(),&info) != VP8_STATUS_OK || info.has_animation)
@@ -129,7 +202,8 @@ Image decodeImage(const Bytes& bytes, unsigned limit) {
         image.allocate(info.width, info.height, limit);
         if (!WebPDecodeRGBAInto(bytes.data(),bytes.size(),image.rgba.data(),image.rgba.size(),image.width*4))
             throw std::runtime_error("Cannot decode WebP");
-    } else if (bytes[0] == 137 && bytes[1] == 'P') image = decodePng(bytes, limit);
+    } else if (bytes[0] == '#' && bytes[1] == '?') image = radiance(bytes,limit);
+    else if (bytes[0] == 137 && bytes[1] == 'P') image = decodePng(bytes, limit);
     else if (bytes[0] == 255 && bytes[1] == 216) image = decodeJpeg(bytes, limit);
     else if (bytes[0] == 'B' && bytes[1] == 'M') image = bitmap(bytes, limit);
     else image = targa(bytes, limit);
