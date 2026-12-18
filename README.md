@@ -181,13 +181,13 @@ The shared build uses Python's Stable ABI with nanobind. It is compiled against 
 
 CMake 3.26 or newer is required for the Python Stable ABI target.\n\nDependencies (Linux):
 
-(Debian/Ubuntu): `sudo apt install build-essential cmake (3.26+) pkg-config libsdl2-dev libgl-dev python3.11-dev python3.12-dev`
+(Debian/Ubuntu): `sudo apt install build-essential cmake pkg-config libsdl2-dev libgl-dev python3.11-dev python3.12-dev`
 
-(Fedora): `sudo dnf install gcc-c++ cmake (3.26+) pkgconf-pkg-config SDL2-devel mesa-libGL-devel python3.11-devel python3.12-devel`
+(Fedora): `sudo dnf install gcc-c++ cmake pkgconf-pkg-config SDL2-devel mesa-libGL-devel python3.11-devel python3.12-devel`
 
-(Arch): `sudo pacman -S base-devel cmake (3.26+) pkgconf sdl2 mesa python`
+(Arch): `sudo pacman -S base-devel cmake pkgconf sdl2 mesa python`
 
-(openSUSE): `sudo zypper install gcc-c++ cmake (3.26+) pkg-config SDL2-devel Mesa-libGL-devel python311-devel python312-devel`
+(openSUSE): `sudo zypper install gcc-c++ cmake pkg-config SDL2-devel Mesa-libGL-devel python311-devel python312-devel`
 
 Install nanobind 3.x for the Python 3.12 interpreter used to configure CMake:
 
@@ -214,7 +214,7 @@ bash Build.sh
 The script expects `python3.11` and `python3.12` to be available. To use different executable names:
 
 ```bash
-./Build.sh /path/to/python3.11 /path/to/python3.12
+bash Build.sh /path/to/python3.11 /path/to/python3.12
 ```
 
 You can also override the interpreter names with `PYTHON311`, `PYTHON312`, and the nanobind installation interpreter with `NANOBIND_PYTHON`.
