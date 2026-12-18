@@ -15,11 +15,19 @@ int main() {
     m.m[0][3]=1;
     rig.nodes.push_back({"Arm",0,{{1,0,0}},m,true});
     rig.names["Arm"]=1;
+    rig.nodes.push_back({"Socket",0,{{1,0,0}},m,false});
+    rig.names["Socket"]=2;
     m.m[0][3]=-1;
     rig.joints={{1,m},{0,{}}};
     rig.weights={{2,0,.3f},{2,1,.1f},{1,0,1}};
     rig.parts.push_back({0,3,0,{}});
     Player a(std::move(data),std::move(rig));
+    a.setParent("Arm","Socket");
+    close(a.nodePosition("Arm")[0],2);
+    close(a.vertices(true)[2][0],2.75);
+    try { a.setParent("Socket","Arm"); assert(false); } catch (const std::invalid_argument&) {}
+    a.resetHierarchy();
+    close(a.nodePosition("Arm")[0],1);
     a.add("Turn",{{0,{ },Vec{} ,{}},{1,{},Vec{0,0,90},{}}},"Arm");
     a.add("Up",{{0,Vec{0,2,0},{},{}},{1,Vec{0,2,0},{},{}}},"@model");
     a.play("Turn",false,1,0,false);

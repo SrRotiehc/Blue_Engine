@@ -1898,6 +1898,10 @@ NB_MODULE(BlueEngine,m){
             auto i=rig.find(node);
             return i ? rig.nodes[rig.nodes[i].parent].name : std::string();
         },py::arg("node"))
+        .def("setNodeParent",[](Model& m,const std::string& node,const std::string& parent){
+            m.animation().setParent(node,parent);
+        },py::arg("node"),py::arg("parent"))
+        .def("resetHierarchy",[](Model& m){ m.animation().resetHierarchy(); })
         .def("nodePosition",[](Model& m,const std::string& node){
             auto p=m.animation().nodePosition(node);
             return std::make_tuple(p[0],p[1],p[2]);

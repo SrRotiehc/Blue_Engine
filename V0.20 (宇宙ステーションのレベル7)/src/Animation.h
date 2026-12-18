@@ -65,6 +65,7 @@ class Player {
     std::optional<MeshData> backup;
     std::vector<Pose> pose,from,offset;
     std::vector<Matrix> world;
+    std::vector<unsigned> order,originalParents;
     struct Palette { Matrix point, normal; };
     std::vector<Palette> palette;
     std::vector<float> weights;
@@ -95,6 +96,8 @@ public:
     std::string current() const { return active<0 ? "" : rig.clips[active].name; }
     void setNode(const std::string&,Vec pos,Vec rotation,Vec scale);
     void resetNode(const std::string&);
+    void setParent(const std::string&,const std::string&);
+    void resetHierarchy();
     Vec nodePosition(const std::string&);
     const MeshData& source() const { return base; }
     const MeshData& result();

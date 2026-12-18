@@ -223,6 +223,39 @@ void Player::resetNode(const std::string& node) {
     else offset[rig.find(node)]={};
     invalidate();
 }
+void Player::setParent(const std::string& child,const std::string& parent) {
+    unsigned id=rig.find(child),target=rig.find(parent);
+    if (!id) throw std::invalid_argument("Cannot reparent @model");
+    if (target==rig.nodes[id].parent) return;
+    for (unsigned p=target;p;p=rig.nodes[p].parent)
+        if (p==id) throw std::invalid_argument("A node cannot be its own ancestor");
+    // Track and joint indices stay stable. Rebuild the traversal only when
+    // the hierarchy changes. Parents must be evaluated before their children.
+    std::size_t count=rig.nodes.size();
+    std::vector<unsigned> first(count),next(count),visit;
+    visit.reserve(count);
+    for (unsigned i=1;i<count;++i) {
+        unsigned p=i==id ? target : rig.nodes[i].parent;
+        next[i]=first[p];
+        first[p]=i;
+    }
+    visit.push_back(0);
+    for (std::size_t i=0;i<visit.size();++i)
+        for (unsigned n=first[visit[i]];n;n=next[n]) visit.push_back(n);
+    if (originalParents.empty()) {
+        originalParents.reserve(count);
+        for (auto& n:rig.nodes) originalParents.push_back(n.parent);
+    }
+    order.swap(visit);
+    rig.nodes[id].parent=target;
+    invalidate();
+}
+void Player::resetHierarchy() {
+    for (std::size_t i=0;i<originalParents.size();++i) rig.nodes[i].parent=originalParents[i];
+    order.clear();
+    originalParents.clear();
+    invalidate();
+}
 void Player::evaluate() {
     if (!dirty) return;
     for (std::size_t i=0;i<pose.size();++i) pose[i]=rig.nodes[i].rest;
@@ -232,7 +265,8 @@ void Player::evaluate() {
         p.rotation=sample(t.rotations,time,p.rotation);
         p.scale=sample(t.scales,time,p.scale);
     }
-    for (std::size_t i=0;i<pose.size();++i) {
+    for (std::size_t index=0;index<pose.size();++index) {
+        auto i=order.empty()?index:order[index];
         const auto& node=rig.nodes[i];
         auto& p=pose[i];
         if (!from.empty()) {

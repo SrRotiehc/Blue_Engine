@@ -252,6 +252,12 @@ def check_lighting(tmp):
         lit = sample(wall, 55)
         shadow = sample(wall, 55, True)
         assert lit[0] > shadow[0]+40, (lit, shadow)
+        box.addAnimation("Move",[dict(time=0,pos=(0,0,0)),dict(time=1,pos=(3,0,0))])
+        box.playAnimation("Move",loop=False)
+        box.updateAnimation(1)
+        assert sample(wall,55,True)==lit
+        box.stopAnimation()
+        assert sample(wall,55,True)==shadow
         box.castShadow(False)
         assert sample(wall, 55, True) == lit
         box.castShadow(True)
@@ -392,3 +398,4 @@ with tempfile.TemporaryDirectory() as tmp:
 if "--events" in sys.argv:
     import runpy
     runpy.run_path(str(Path(__file__).parent/"tests"/"physics.py"),run_name="__main__")
+    runpy.run_path(str(Path(__file__).parent/"tests"/"animation.py"),run_name="__main__")
