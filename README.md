@@ -25,7 +25,7 @@ V0.20 (宇宙ステーションのレベル7)
 (This is a experimental version with LOTS of resources missing)
 
 ```python
-import BlueEngine as be    # the python version of the .so must be the same as the one used, the .so also needs to be in the same folder as the project, it is recommended to not rename the .so
+import BlueEngine as be    # use the CPython 3.11 build on Python 3.11, or the abi3 build on Python 3.12–3.15; keep the .so beside your project
 ```
 ## Window and Loop
 
@@ -171,31 +171,75 @@ As in the camera and the models, with values it uses them, without it returns.
 ---
 
 ## Compile
-To install and use the engine, you must compile it by hand following the tutorial bellow or simply download the .so with the corresponding version of your python and put it on the same folder of the project. For any problems trying to launch the engine, please check bellow.
 
-Dependencies (only for linux by now)
-(Debian/Ubuntu): `sudo apt install g++ libsdl2-dev libgl-dev` 
-(Fedora): `dnf install gcc-c++ SDL2-devel mesa-libGL-devel python3-devel`
-(Arch): `pacman -S base-devel sdl2-compat mesa python python-pip`
-(openSUSE): `zypper install gcc-c++ SDL2-devel Mesa-libGL-devel python3-devel`
-And for each Python version:
-`python3.X -m pip install pybind11 numpy pillow` (numpy and Pillow are necessary in order to run).
-You may need to create a .venv on the folder of your project with the dependencies in order to run
+The current `V0.15 (Erl King)` release provides two Linux x86-64 extension builds:
+
+- `BlueEngine.cpython-311-x86_64-linux-gnu.so` — CPython 3.11 only.
+- `BlueEngine.abi3.so` — CPython 3.12, 3.13, 3.14 and 3.15 (regular GIL builds).
+
+The shared build uses Python's Stable ABI with nanobind. It is compiled against the Python 3.12 Limited API floor, so newer CPython versions can load the same `.so`. Python 3.11 remains a separate build because nanobind's linked Stable ABI mode starts at Python 3.12.
+
+Dependencies (Linux):
+
+(Debian/Ubuntu): `sudo apt install build-essential cmake pkg-config libsdl2-dev libgl-dev python3.11-dev python3.12-dev`
+
+(Fedora): `sudo dnf install gcc-c++ cmake pkgconf-pkg-config SDL2-devel mesa-libGL-devel python3.11-devel python3.12-devel`
+
+(Arch): `sudo pacman -S base-devel cmake pkgconf sdl2 mesa python`
+
+(openSUSE): `sudo zypper install gcc-c++ cmake pkg-config SDL2-devel Mesa-libGL-devel python311-devel python312-devel`
+
+Install nanobind 3.x for the Python 3.12 interpreter used to configure CMake:
 
 ```bash
-bash build.sh                       # python3.11, 3.12, 3.13 e 3.14
-bash build.sh python3.12            # only one version
-bash build.sh python3.12 python3.14 # others
+python3.12 -m pip install --upgrade "nanobind>=3.0"
 ```
 
-The `BlueEngine.cpp` and `main.py` need to be on the same folder (the `main.py` is integrated on the `.so` during the compilation; if not so, compile again). Each `.so` only works for it version of Python.
-
-Manual comand for a version:
+NumPy and Pillow are runtime dependencies of BlueEngine. Install them for each Python environment in which you intend to run the engine:
 
 ```bash
-g++ -O2 -std=c++17 -shared -fPIC -fvisibility=hidden \
-    $(python3.12 -m pybind11 --includes) $(pkg-config --cflags sdl2) \
-    BlueEngine.cpp -o BlueEngine$(python3.12 -c "import sysconfig;print(sysconfig.get_config_var('EXT_SUFFIX'))") \
-    $(pkg-config --libs sdl2) -lGL
+python3.11 -m pip install numpy pillow
+python3.12 -m pip install numpy pillow
+python3.13 -m pip install numpy pillow
+python3.14 -m pip install numpy pillow
+python3.15 -m pip install numpy pillow
 ```
-(Changes may happen on the future)
+
+From the repository root, run:
+
+```bash
+./Build.sh
+```
+
+The script expects `python3.11` and `python3.12` to be available. To use different executable names:
+
+```bash
+./Build.sh /path/to/python3.11 /path/to/python3.12
+```
+
+You can also override the interpreter names with `PYTHON311`, `PYTHON312`, and the nanobind installation interpreter with `NANOBIND_PYTHON`.
+
+The script builds from `V0.15 (Erl King)` and puts the two resulting files in `V0.15 (Erl King)/Compilations`. It also removes obsolete Python 3.12–3.15-specific binaries from that folder to prevent Python from selecting an old version-specific extension instead of `BlueEngine.abi3.so`.
+
+To compile only one target manually, use CMake from the current version directory:
+
+```bash
+# Python 3.11-specific extension
+cmake -S "V0.15 (Erl King)" -B "V0.15 (Erl King)/.build/python-3.11" \\
+  -DPython_EXECUTABLE="$(command -v python3.11)" \\
+  -Dnanobind_DIR="$(python3.12 -m nanobind --cmake_dir)" \\
+  -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$PWD/V0.15 (Erl King)/Compilations" \\
+  -DBLUEENGINE_PYTHON_TARGET=3.11
+cmake --build "V0.15 (Erl King)/.build/python-3.11" --parallel
+
+# Stable ABI extension for Python 3.12+
+cmake -S "V0.15 (Erl King)" -B "V0.15 (Erl King)/.build/python-3.12" \\
+  -DPython_EXECUTABLE="$(command -v python3.12)" \\
+  -Dnanobind_DIR="$(python3.12 -m nanobind --cmake_dir)" \\
+  -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$PWD/V0.15 (Erl King)/Compilations" \\
+  -DBLUEENGINE_PYTHON_TARGET=3.12
+cmake --build "V0.15 (Erl King)/.build/python-3.12" --parallel
+```
+
+Keep the resulting `.so` in the same folder as the Python project that imports it. Do not rename the module file.
+
