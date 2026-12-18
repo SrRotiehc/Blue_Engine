@@ -1,0 +1,4 @@
+.build/
+__pycache__/
+Compilations/*.so
+Compilations/SHA256SUMS

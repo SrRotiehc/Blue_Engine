@@ -1,0 +1,152 @@
+name: Test BlueEngine V0.20
+on:
+  push:
+    branches: [dev/v0.20]
+    paths:
+      - 'V0.20 (宇宙ステーションのレベル7)/**'
+      - '.github/workflows/v020.yml'
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: V0.20 (宇宙ステーションのレベル7)
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.11
+            3.13
+            3.14
+            3.15
+            3.12
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsdl2-dev libgl-dev zlib1g-dev nasm libturbojpeg0-dev libwebp-dev libgl1-mesa-dri libglx-mesa0 xvfb xauth
+          python3.12 -m pip install nanobind==3.1.0
+      - name: Restore the static import libraries
+        id: formats
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/formats
+          key: blue-formats-linux-x64-assimp-6.0.6-webp-1.6.0-v1
+      - name: Check out Assimp 6.0.6
+        if: steps.formats.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: assimp/assimp
+          ref: a79ff6bbce54d3e01186a918dc6374ed55317426
+          path: .ci-assimp
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/test/
+            !/samples/
+            !/port/
+          sparse-checkout-cone-mode: false
+      - name: Check out libwebp 1.6.0
+        if: steps.formats.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: webmproject/libwebp
+          ref: 4fa21912338357f89e4fd51cf2368325b59e9bd9
+          path: .ci-webp
+          persist-credentials: false
+      - name: Build selected static model importers and the WebP decoder
+        if: steps.formats.outputs.cache-hit != 'true'
+        run: |
+          prefix="$RUNNER_TEMP/formats"
+          mkdir -p "$prefix"/{include,lib}
+          cmake -S ../.ci-assimp -B "$RUNNER_TEMP/assimp" -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DASSIMP_NO_EXPORT=ON \
+            -DASSIMP_BUILD_TESTS=OFF -DASSIMP_BUILD_ASSIMP_TOOLS=OFF -DASSIMP_BUILD_SAMPLES=OFF \
+            -DASSIMP_INSTALL=OFF -DASSIMP_BUILD_ZLIB=OFF -DASSIMP_BUILD_MINIZIP=ON \
+            -DASSIMP_WARNINGS_AS_ERRORS=OFF -DASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT=OFF \
+            -DASSIMP_BUILD_GLTF_IMPORTER=ON -DASSIMP_BUILD_FBX_IMPORTER=ON \
+            -DASSIMP_BUILD_COLLADA_IMPORTER=ON -DASSIMP_BUILD_3DS_IMPORTER=ON \
+            -DASSIMP_BUILD_PLY_IMPORTER=ON -DASSIMP_BUILD_STL_IMPORTER=ON
+          cmake --build "$RUNNER_TEMP/assimp" --target assimp --parallel 4
+          cp -r ../.ci-assimp/include/assimp "$prefix/include/"
+          cp -r "$RUNNER_TEMP/assimp/include/assimp/." "$prefix/include/assimp/"
+          cp "$(find "$RUNNER_TEMP/assimp" -name libassimp.a -print -quit)" "$prefix/lib/"
+          cmake -S ../.ci-webp -B "$RUNNER_TEMP/webp" -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
+            -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF \
+            -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF
+          cmake --build "$RUNNER_TEMP/webp" --target webpdecoder --parallel 4
+          cp -r ../.ci-webp/src/webp "$prefix/include/"
+          cp "$(find "$RUNNER_TEMP/webp" -name libwebpdecoder.a -print -quit)" "$prefix/lib/"
+      - name: Cache the import libraries
+        if: steps.formats.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/formats
+          key: ${{ steps.formats.outputs.cache-primary-key }}
+      - name: Check native asset readers with sanitizers
+        run: |
+          c++ -std=c++17 -O1 -Wall -Wextra -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tests/assets.cpp src/{Image,Jpeg,Png,Obj,Container}.cpp -lz -lturbojpeg -lwebp -o "$RUNNER_TEMP/assets"
+          UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/assets" "$RUNNER_TEMP"
+      - name: Check out libjpeg-turbo 3.2.2
+        uses: actions/checkout@v6
+        with:
+          repository: libjpeg-turbo/libjpeg-turbo
+          ref: 1c00544ba99ec151c3f4aa3c93c099f9079950cc
+          path: .ci-jpeg
+          persist-credentials: false
+      - name: Build a position-independent JPEG archive for the extensions
+        run: |
+          cmake -S ../.ci-jpeg -B "$RUNNER_TEMP/jpeg" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DENABLE_SHARED=OFF -DENABLE_STATIC=ON \
+            -DWITH_TOOLS=OFF -DWITH_TESTS=OFF -DWITH_SYSTEM_ZLIB=ON
+          cmake --build "$RUNNER_TEMP/jpeg" --target turbojpeg-static --parallel 4
+          mkdir -p "$RUNNER_TEMP/codec/lib" "$RUNNER_TEMP/codec/include"
+          cp "$RUNNER_TEMP/jpeg/libturbojpeg.a" "$RUNNER_TEMP/codec/lib/"
+          cp ../.ci-jpeg/src/turbojpeg.h "$RUNNER_TEMP/codec/include/"
+          echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/codec:$RUNNER_TEMP/formats" >> "$GITHUB_ENV"
+          echo "BLUEENGINE_STATIC_JPEG=ON" >> "$GITHUB_ENV"
+      - name: Build CPython 3.11 and 3.12 stable ABI modules
+        run: |
+          bash Build.sh
+          grep 'Py_LIMITED_API=0x030[Cc]0000' .build/python-3.12/CMakeFiles/BlueEngine.dir/flags.make
+          cd Compilations
+          test "$(find . -name '*.so' | wc -l)" -eq 2
+          for f in *.so; do
+            readelf -d "$f" | grep NEEDED
+            if readelf -d "$f" | grep -Ei 'libpython|libturbojpeg|libwebp|libassimp'; then exit 1; fi
+          done
+          sha256sum *.so | tee SHA256SUMS
+      - name: Render with isolated interpreters and no site packages
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_VIDEODRIVER: x11
+        run: |
+          for v in 3.11 3.12 3.13 3.14 3.15; do
+            xvfb-run -a python$v -I -S -u -X faulthandler smoke.py --events
+            xvfb-run -a python$v -I -S -u -X faulthandler tests/formats.py
+          done
+          cd Compilations
+          sha256sum -c SHA256SUMS
+      - name: Check the CPython stable ABI
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/python" -m pip install -q abi3audit
+          "$RUNNER_TEMP/audit/bin/abi3audit" --verbose --strict --assume-minimum-abi3 3.12 Compilations/BlueEngine.abi3.so
+      - uses: actions/upload-artifact@v6
+        with:
+          name: BlueEngine-V0.20-dev-Linux-x86_64
+          path: |
+            V0.20 (宇宙ステーションのレベル7)/Compilations/BlueEngine*.so
+            V0.20 (宇宙ステーションのレベル7)/Compilations/SHA256SUMS
+            V0.20 (宇宙ステーションのレベル7)/Compilations/THIRD_PARTY_NOTICES.txt
+          if-no-files-found: error
+          retention-days: 30
