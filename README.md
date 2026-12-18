@@ -179,7 +179,9 @@ The current `V0.15 (Erl King)` release provides two Linux x86-64 extension build
 
 The shared build uses Python's Stable ABI with nanobind. It is compiled against the Python 3.12 Limited API floor, so newer CPython versions can load the same `.so`. Python 3.11 remains a separate build because nanobind's linked Stable ABI mode starts at Python 3.12.
 
-CMake 3.26 or newer is required for the Python Stable ABI target.\n\nDependencies (Linux):
+CMake 3.26 or newer is required for the Python Stable ABI target.
+
+Dependencies (Linux):
 
 (Debian/Ubuntu): `sudo apt install build-essential cmake pkg-config libsdl2-dev libgl-dev python3.11-dev python3.12-dev`
 
