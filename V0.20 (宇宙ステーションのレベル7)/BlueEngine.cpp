@@ -1,6 +1,8 @@
 #include <nanobind/nanobind.h>
 #include "src/Primitives.h"
 #include "src/Physics.h"
+#include "src/Animation.h"
+#include <unordered_set>
 #include "src/Audio.h"
 #include "src/Window.h"
 #include "src/Lighting.h"
@@ -47,6 +49,7 @@ using ActiveTextureFn=void (APIENTRY *)(GLenum);
     X(PFNGLDRAWBUFFERSPROC,DrawBuffers) \
     X(PFNGLCHECKFRAMEBUFFERSTATUSPROC,CheckFramebufferStatus) \
     X(PFNGLBLITFRAMEBUFFERPROC,BlitFramebuffer) \
+    X(PFNGLGETBUFFERSUBDATAPROC,GetBufferSubData) \
     X(PFNGLGENBUFFERSPROC,GenBuffers) \
     X(PFNGLBINDBUFFERPROC,BindBuffer) \
     X(PFNGLBUFFERDATAPROC,BufferData) \
@@ -97,13 +100,15 @@ void loadGLFunctions(){
 //  VAO (vertex array):   remembers how the VBO is read (which floats are the position and which are the uv) and which EBO goes with it
 constexpr int VERTEX_FLOATS = blue::MeshData::stride;
 namespace phys = blue::physics;
+namespace anim = blue::anim;
 struct Mesh{
     phys::Bounds bounds;
     GLuint vao=0, vbo=0, ebo=0, normals=0;
     GLsizei indexCount=0;
+    std::size_t vertexCount=0;
 };
 
-//Model data (the vertices are kept only in the GPU)
+//Model submission data. Animation state belongs to the live instance.
 struct Batch {
     std::uint32_t first, count;
     GLuint texture;
@@ -281,6 +286,7 @@ bool uploadMesh(Mesh& mesh,const float* vertexData,size_t vertexFloats,const uin
     gl.BindBuffer(GL_ARRAY_BUFFER,0);
 
     mesh.indexCount=(GLsizei)indexCount;
+    mesh.vertexCount=vertexFloats/VERTEX_FLOATS;
     if (glGetError()!=GL_NO_ERROR){ destroyMesh(mesh); return false; }
     return true;
 }
@@ -510,13 +516,15 @@ void loadTextureInto(const std::string& path, GLuint& texture, int& width, int& 
 }
 
 // A model owns its textures. Geometry can be shared by many instances.
-std::shared_ptr<Mesh> uploadModelMesh(const blue::MeshData& data, const std::string& name) {
+std::shared_ptr<Mesh> uploadModelMesh(const blue::MeshData& data, const std::string& name,
+                                      const std::vector<uint32_t>* elements=nullptr) {
+    const auto& indices=elements ? *elements : data.indices;
     std::shared_ptr<Mesh> mesh(new Mesh, [](Mesh* m) {
         if (g_glAlive) destroyMesh(*m);
         delete m;
     });
     if (!uploadMesh(*mesh, data.vertices.data(), data.vertices.size(),
-                    data.indices.data(), data.indices.size()))
+                    indices.data(), indices.size()))
         throw std::runtime_error("Could not upload the model: " + name);
     mesh->bounds=phys::Bounds::fromVertices(data.vertices.data(),data.vertices.size()/VERTEX_FLOATS,VERTEX_FLOATS);
     if (!data.normals.empty()) {
@@ -536,9 +544,19 @@ std::shared_ptr<Mesh> uploadModelMesh(const blue::MeshData& data, const std::str
     return mesh;
 }
 
-void loadModel(const std::string& path, Model_set& model, const std::string& overridePath) {
+void loadModel(const std::string& path, Model_set& model, const std::string& overridePath,
+               std::shared_ptr<anim::Rig>& rig,std::unique_ptr<anim::Player>& player) {
     auto mesh = blue::loadMesh(path, overridePath.empty());
     model.mesh = uploadModelMesh(mesh, path);
+    rig=std::move(mesh.rig);
+    if (rig && (!rig->clips.empty() || !rig->joints.empty())) {
+        blue::MeshData geometry;
+        geometry.vertices=std::move(mesh.vertices);
+        geometry.normals=std::move(mesh.normals);
+        geometry.indices=std::move(mesh.indices);
+        player=std::make_unique<anim::Player>(std::move(geometry),std::move(*rig));
+        rig.reset();
+    }
     const auto limit = textureLimit();
     const GLint wrap = mesh.tiles ? GL_REPEAT : GL_CLAMP_TO_EDGE;
     std::unordered_map<std::string, GLuint> cache;
@@ -696,7 +714,10 @@ void drawSubmission(const Submission& item,int pass,const Camera& origin,const M
             gl.Uniform1i(p.uUseNormal,mapped);
             if (mapped) bindTexture(1,b.normalMap);
             bindTexture(0,b.texture);
-            glDrawElements(GL_TRIANGLES,GLsizei(b.count),GL_UNSIGNED_INT,
+            // A single material can cover a replacement topology. The mesh is
+            // snapshotted with each submission, including its index count.
+            GLsizei count=m.material->batches.size()==1 ? m.mesh->indexCount : GLsizei(b.count);
+            glDrawElements(GL_TRIANGLES,count,GL_UNSIGNED_INT,
                            reinterpret_cast<const void*>(std::uintptr_t(b.first)*sizeof(std::uint32_t)));
         }
     };
@@ -818,11 +839,79 @@ float scaleFactor(float s){
 phys::World physicsWorld;
 bool physicsAuto=true, physicsStepped=false;
 
+// Only static geometry needs a one-time readback, on its first edit or clip.
+// It stays GPU-only when used as before. GL_COPY_READ_BUFFER leaves the VAO intact.
+blue::MeshData readGeometry(const Mesh& mesh) {
+    while (glGetError()!=GL_NO_ERROR) {}
+    blue::MeshData data;
+    auto read=[&](GLuint id,auto& target,std::size_t count) {
+        target.resize(count);
+        gl.BindBuffer(GL_COPY_READ_BUFFER,id);
+        gl.GetBufferSubData(GL_COPY_READ_BUFFER,0,GLsizeiptr(count*sizeof(target[0])),target.data());
+        gl.BindBuffer(GL_COPY_READ_BUFFER,0);
+        if (glGetError()!=GL_NO_ERROR) throw std::runtime_error("Could not read geometry");
+    };
+    read(mesh.vbo,data.vertices,mesh.vertexCount*VERTEX_FLOATS);
+    read(mesh.ebo,data.indices,mesh.indexCount);
+    if (mesh.normals) read(mesh.normals,data.normals,mesh.vertexCount);
+    return data;
+}
+std::unordered_set<anim::Player*> playingClips;
+
 class Model{
 public:
     Model_set data;
     bool sphereMesh=false;
     std::unique_ptr<phys::Body> body;
+    std::shared_ptr<anim::Rig> rig;
+    std::unique_ptr<anim::Player> player;
+    bool autoSize=true,autoCenter=true;
+    const anim::Rig& skeleton() const {
+        if (!data.mesh) throw std::runtime_error("Model was unloaded");
+        static const anim::Rig empty;
+        return player ? player->skeleton() : (rig ? *rig : empty);
+    }
+    anim::Player& animation() {
+        if (!data.mesh || !g_glAlive) throw std::runtime_error("Model was unloaded");
+        if (!player) {
+            auto source=readGeometry(*data.mesh);
+            player=std::make_unique<anim::Player>(std::move(source),rig?std::move(*rig):anim::Rig{});
+            player->upload=false;
+            rig.reset();
+        }
+        return *player;
+    }
+    phys::Bounds bounds() const {
+        if (!player) return data.mesh->bounds;
+        const auto& v=player->source().vertices;
+        return phys::Bounds::fromVertices(v.data(),v.size()/VERTEX_FLOATS,VERTEX_FLOATS);
+    }
+    void meshEdited() {
+        if (!body || (!autoSize && !autoCenter)) return;
+        auto box=bounds();
+        if (autoSize) body->local.size=box.size;
+        if (autoCenter) body->local.center=box.center;
+    }
+    void syncPose() {
+        if (!player || !player->upload) return;
+        const auto& pose=player->result();
+        auto& mesh=data.mesh;
+        if (player->topology || !mesh.unique()) {
+            // Never change the primitive cache or a pose already queued for drawing.
+            mesh=uploadModelMesh(pose,"animated mesh",&player->source().indices);
+        } else {
+            auto stream=[](GLuint id,const auto& buffer) {
+                gl.BindBuffer(GL_ARRAY_BUFFER,id);
+                gl.BufferData(GL_ARRAY_BUFFER,GLsizeiptr(buffer.size()*sizeof(buffer[0])),
+                              buffer.data(),GL_STREAM_DRAW);
+            };
+            stream(mesh->vbo,pose.vertices);
+            stream(mesh->normals,pose.normals);
+            gl.BindBuffer(GL_ARRAY_BUFFER,0);
+            if (glGetError()!=GL_NO_ERROR) throw std::runtime_error("Could not update pose");
+        }
+        player->topology=player->upload=false;
+    }
 
     phys::Body& physics() {
         if (!body) throw std::runtime_error("Call model.addPhysics() on a loaded model first");
@@ -844,7 +933,7 @@ public:
         else throw py::value_error("Expected dynamic, static or kinematic");
         if (collider!="auto" && collider!="box" && collider!="sphere")
             throw py::value_error("Expected auto, box or sphere");
-        auto bounds=data.mesh->bounds;
+        auto bounds=this->bounds();
         if (size) {
             for (double x:*size) if (!(x>0)) throw py::value_error("Collider dimensions must be positive");
             bounds.size=*size;
@@ -854,6 +943,8 @@ public:
         auto next=std::make_unique<phys::Body>(data,bounds,type,sphere,mass,gravity,friction,restitution,sensor);
         (void)phys::Shape(*next);
         physicsWorld.attach(*next);
+        autoSize=!size;
+        autoCenter=!offset;
         body=std::move(next);
     }
 
@@ -862,12 +953,15 @@ public:
     Model& operator=(const Model&)=delete;
     ~Model(){ unload(); }
 
-    void render(){ drawModel(data); }
+    void render(){ syncPose(); drawModel(data); }
 
     //Textures belong to the model. The final owner releases the shared buffers.
     //After this the model is not drawn anymore
     void unload(){
         removePhysics();
+        if (player) playingClips.erase(player.get());
+        player.reset();
+        rig.reset();
         data.material.reset();
         data.mesh.reset();
     }
@@ -1072,6 +1166,7 @@ void engineQuit(){
     lightTarget.destroy();
     for (auto& w: g_models) if (auto m=w.lock()) m->unload();
     g_models.clear();
+    playingClips.clear();
     physicsWorld={};
     physicsAuto=true;
     physicsStepped=false;
@@ -1354,7 +1449,7 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
     auto kind = obj.empty() ? blue::Primitive::Plane : blue::modelPrimitive(obj);
     md->sphereMesh=kind==blue::Primitive::Sphere;
     if (kind == blue::Primitive::File) {
-        loadModel(obj, data, texture);
+        loadModel(obj, data, texture,md->rig,md->player);
     } else {
         data.blank = obj.empty() && texture.empty();
         float aspect = 1;
@@ -1483,6 +1578,13 @@ NB_MODULE(BlueEngine,m){
         updateFrame(false);
         if (physicsAuto && !physicsStepped && !physicsWorld.empty()) physicsWorld.step(frame.delta);
         physicsStepped=false;
+        for (auto i=playingClips.begin();i!=playingClips.end();) {
+            auto& a=**i;
+            if (a.automatic && !a.manualStep) a.step(frame.delta);
+            a.manualStep=false;
+            if (!a.isPlaying()) i=playingClips.erase(i);
+            else ++i;
+        }
     });
     m.def("setGravity",[](phys::Vec v){ physicsWorld.setGravity(v); },py::arg("gravity"));
     m.def("getGravity",[](){ return vectorTuple(physicsWorld.gravity()); });
@@ -1730,6 +1832,99 @@ NB_MODULE(BlueEngine,m){
         .def("collidesWith",[](Model& m,Model& other){ return m.physics().touches(other.physics()); },
              py::arg("other"))
         .def("isGrounded",[](Model& m){ return physicsWorld.grounded(m.physics()); })
+        .def("animations",[](const Model& m){
+            std::vector<std::string> names;
+            for (const auto& c:m.skeleton().clips) names.push_back(c.name);
+            return names;
+        })
+        .def("addAnimation",[](Model& m,const std::string& name,const std::vector<py::dict>& frames,
+                               const std::string& node){
+            std::vector<anim::Frame> keys;
+            keys.reserve(frames.size());
+            for (auto& frame:frames) {
+                anim::Frame k{};
+                k.time=-1;
+                for (auto [key,value]:frame) {
+                    auto field=py::cast<std::string>(key);
+                    if (field=="time") k.time=py::cast<double>(value);
+                    else if (field=="pos") k.pos=py::cast<anim::Vec>(value);
+                    else if (field=="rotation") k.rotation=py::cast<anim::Vec>(value);
+                    else if (field=="scale") k.scale=py::cast<anim::Vec>(value);
+                    else throw py::value_error("Expected time, pos, rotation or scale");
+                }
+                keys.push_back(k);
+            }
+            m.animation().add(name,keys,node);
+        },py::arg("name"),py::arg("frames"),py::arg("node")="@model")
+        .def("playAnimation",[](Model& m,const std::string& name,bool loop,double speed,double fade,bool restart){
+            auto& a=m.animation();
+            a.play(name,loop,speed,fade,restart);
+            playingClips.insert(&a);
+        },py::arg("name"),py::arg("loop")=true,py::arg("speed")=1.,py::arg("fade")=0.,py::arg("restart")=false)
+        .def("currentAnimation",[](Model& m){ return m.animation().current(); })
+        .def("animationLength",[](Model& m,const std::string& name){ return m.animation().duration(name); },
+             py::arg("name")="")
+        .def("isAnimationPlaying",[](Model& m){ return m.animation().isPlaying(); })
+        .def("pauseAnimation",[](Model& m){ m.animation().pause(); })
+        .def("resumeAnimation",[](Model& m){
+            auto& a=m.animation();
+            a.resume();
+            if (a.isPlaying()) playingClips.insert(&a);
+        })
+        .def("stopAnimation",[](Model& m){ m.animation().stop(); })
+        .def("animationTime",[](Model& m){ return m.animation().position(); })
+        .def("animationTime",[](Model& m,double s){ m.animation().seek(s); },py::arg("seconds"))
+        .def("animationSpeed",[](Model& m){ return m.animation().rate(); })
+        .def("animationSpeed",[](Model& m,double s){ m.animation().setSpeed(s); },py::arg("speed"))
+        .def("animationAuto",[](Model& m){ return m.animation().automatic; })
+        .def("animationAuto",[](Model& m,bool on){ m.animation().automatic=on; },py::arg("on"))
+        .def("updateAnimation",[](Model& m,double dt){
+            auto& a=m.animation();
+            a.step(dt);
+            a.manualStep=a.isPlaying();
+        },py::arg("dt"))
+        .def("nodes",[](const Model& m){
+            std::vector<std::string> names;
+            for (const auto& n:m.skeleton().nodes) names.push_back(n.name);
+            return names;
+        })
+        .def("bones",[](const Model& m){
+            std::vector<std::string> names;
+            for (const auto& n:m.skeleton().nodes) if (n.joint) names.push_back(n.name);
+            return names;
+        })
+        .def("nodeParent",[](const Model& m,const std::string& node){
+            const auto& rig=m.skeleton();
+            auto i=rig.find(node);
+            return i ? rig.nodes[rig.nodes[i].parent].name : std::string();
+        },py::arg("node"))
+        .def("nodePosition",[](Model& m,const std::string& node){
+            auto p=m.animation().nodePosition(node);
+            return std::make_tuple(p[0],p[1],p[2]);
+        },py::arg("node"))
+        .def("setNode",[](Model& m,const std::string& node,anim::Vec pos,anim::Vec rotation,anim::Vec scale){
+            m.animation().setNode(node,pos,rotation,scale);
+        },py::arg("node"),py::arg("pos")=anim::Vec{},py::arg("rotation")=anim::Vec{},
+           py::arg("scale")=anim::Vec{1,1,1})
+        .def("resetNode",[](Model& m,const std::string& name){ m.animation().resetNode(name); },py::arg("node")="")
+        .def("vertices",[](Model& m,bool posed){ return m.animation().vertices(posed); },py::arg("posed")=false)
+        .def("triangles",[](Model& m){ return m.animation().triangles(); })
+        .def("setVertex",[](Model& m,std::size_t i,anim::Vec v){
+            m.animation().setVertex(i,v);
+            m.meshEdited();
+        },py::arg("index"),py::arg("pos"))
+        .def("setVertices",[](Model& m,const std::vector<anim::Vec>& v){
+            m.animation().setVertices(v);
+            m.meshEdited();
+        },py::arg("vertices"))
+        .def("setMesh",[](Model& m,const std::vector<anim::Vec>& v,const std::vector<anim::Triangle>& faces,
+                         const std::optional<std::vector<anim::UV>>& uv){
+            auto& a=m.animation();
+            if (m.data.material->batches.size()!=1) throw py::value_error("Replacement requires one material");
+            a.setMesh(v,faces,uv);
+            m.meshEdited();
+        },py::arg("vertices"),py::arg("triangles"),py::arg("uv")=py::none())
+        .def("resetMesh",[](Model& m){ m.animation().resetMesh(); m.meshEdited(); })
         .def("render",&Model::render)
         .def("unload",&Model::unload);
 

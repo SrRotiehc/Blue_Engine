@@ -7,6 +7,7 @@
 #include <vector>
 
 namespace blue {
+namespace anim { struct Rig; }
 
 using Bytes = std::vector<std::uint8_t>;
 
@@ -35,6 +36,7 @@ struct DrawRange {
 };
 
 struct MeshData {
+    std::shared_ptr<anim::Rig> rig;
     static constexpr int stride = 5;
     std::vector<float> vertices; // interleaved XYZ UV
     // One normal per vertex, or zero for a flat face reconstructed by the shader.
