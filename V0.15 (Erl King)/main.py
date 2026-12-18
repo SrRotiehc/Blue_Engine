@@ -201,7 +201,7 @@ def ver():
     else:
         opengl="%s | GLSL %s | %s"%(info["opengl"],info["glsl"],info["renderer"])
     lines=[("Python","%s (%s)"%(platform.python_version(),platform.python_implementation())),
-           ("pybind11",dotted(info["pybind11"])),
+           ("nanobind",dotted(info["nanobind"])),
            ("SDL2","%s (running) | %s (built with)"%(dotted(info["sdl_linked"]),dotted(info["sdl_compiled"]))),
            ("OpenGL",opengl),
            ("numpy",np.__version__),
