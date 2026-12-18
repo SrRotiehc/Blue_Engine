@@ -38,11 +38,12 @@ check_python() {
 
 check_python "$PY311" "3.11"
 check_python "$PY312" "3.12"
-check_python "$NB_PYTHON" "$("$NB_PYTHON" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+command -v "$NB_PYTHON" >/dev/null 2>&1 || die "NANOBIND_PYTHON=$NB_PYTHON not found."
+NB_IMPL="$("$NB_PYTHON" -c 'import sys; print(sys.implementation.name)' 2>/dev/null)" ||
+    die "Could not query NANOBIND_PYTHON=$NB_PYTHON."
+[ "$NB_IMPL" = "cpython" ] || die "NANOBIND_PYTHON must be CPython."
 
 pkg-config --exists sdl2 || die "SDL2 development files were not found by pkg-config."
-
-command -v "$NB_PYTHON" >/dev/null 2>&1 || die "NANOBIND_PYTHON=$NB_PYTHON not found."
 NB_VERSION="$("$NB_PYTHON" -c 'import nanobind; print(nanobind.__version__)' 2>/dev/null)" ||
     die "nanobind is not installed for $NB_PYTHON. Install it with: $NB_PYTHON -m pip install 'nanobind>=3.0'"
 
@@ -65,7 +66,13 @@ build_target() {
 
     echo
     echo "[configure] CPython $target using $python"
-    cmake -S "$ENGINE_DIR" -B "$build_dir"         -DCMAKE_BUILD_TYPE=Release         -DCMAKE_CXX_COMPILER="${CXX:-c++}"         -DPython_EXECUTABLE="$python_path"         -Dnanobind_DIR="$NB_CMAKE_DIR"         -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$OUTPUT_DIR"         -DBLUEENGINE_PYTHON_TARGET="$target"
+    cmake -S "$ENGINE_DIR" -B "$build_dir" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CXX_COMPILER="${CXX:-c++}" \
+        -DPython_EXECUTABLE="$python_path" \
+        -Dnanobind_DIR="$NB_CMAKE_DIR" \
+        -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$OUTPUT_DIR" \
+        -DBLUEENGINE_PYTHON_TARGET="$target"
 
     echo "[compile] CPython $target"
     cmake --build "$build_dir" --config Release --parallel
@@ -76,14 +83,12 @@ build_target "$PY312" "3.12"
 
 # Remove obsolete interpreter-specific builds for Python 3.12+ so that
 # import resolution cannot prefer an old binary over the new abi3 module.
-find "$OUTPUT_DIR" -maxdepth 1 -type f \\
-    \( -name 'BlueEngine.cpython-312-*.so' \\
-       -o -name 'BlueEngine.cpython-313-*.so' \\
-       -o -name 'BlueEngine.cpython-314-*.so' \\
-       -o -name 'BlueEngine.cpython-315-*.so' \) -delete
-
+find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'BlueEngine.cpython-312-*.so' -delete
+find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'BlueEngine.cpython-313-*.so' -delete
+find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'BlueEngine.cpython-314-*.so' -delete
+find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'BlueEngine.cpython-315-*.so' -delete
 echo
 echo "[done] Build outputs:"
-find "$OUTPUT_DIR" -maxdepth 1 -type f \\
-    \( -name 'BlueEngine.cpython-311-*.so' -o -name 'BlueEngine.abi3.so' \) \\
-    -printf '  %f\\n' | sort
+find "$OUTPUT_DIR" -maxdepth 1 -type f \
+    \( -name 'BlueEngine.cpython-311-*.so' -o -name 'BlueEngine.abi3.so' \) \
+    -printf '  %f\n' | sort
