@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -133,7 +134,12 @@ void bindGpu(nanobind::module_& module, const bool& contextActive) {
     methods["__repr__"] = methods["__str__"];
     py::object listType = builtins.attr("type")("_GPUList", py::make_tuple(builtins.attr("list")), methods);
     module.attr("_GPUList") = listType;
-    module.def("setGPU", [listType, &contextActive, selected=-1, backup=py::dict()](py::object index) mutable {
+    struct Selection {
+        int index = -1;
+        py::dict backup;
+    };
+    auto state = std::make_shared<Selection>();
+    module.def("setGPU", [listType, &contextActive, state](py::object index) {
         auto gpus = listGpus();
         if (contextActive && !index.is_none())
             throw std::runtime_error("setGPU must be called before start()");
@@ -150,8 +156,8 @@ void bindGpu(nanobind::module_& module, const bool& contextActive) {
                     throw py::value_error("GPU does not exist. Use print(setGPU()) to list devices.");
                 next = static_cast<int>(value);
             }
-            selectGpu(gpus, next, backup);
-            selected = next;
+            selectGpu(gpus, next, state->backup);
+            state->index = next;
         }
         py::list result = py::cast<py::list>(listType());
         py::list tags;
@@ -159,7 +165,7 @@ void bindGpu(nanobind::module_& module, const bool& contextActive) {
             const auto& g = gpus[i];
             result.append(g.name + " (" + g.driver + ", " + g.slot + ")");
             std::string tag = g.boot ? "default" : "";
-            if (i == selected) tag += tag.empty() ? "selected" : ", selected";
+            if (i == state->index) tag += tag.empty() ? "selected" : ", selected";
             tags.append(tag.empty() ? std::string() : "  [" + tag + "]");
         }
         result.attr("_tags") = tags;

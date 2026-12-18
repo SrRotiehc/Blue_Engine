@@ -32,6 +32,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libsdl2-dev libgl-dev zlib1g-dev libturbojpeg0-dev libgl1-mesa-dri libglx-mesa0 xvfb xauth
           python3.12 -m pip install nanobind==3.1.0
+      - name: Check native asset readers with sanitizers
+        run: |
+          c++ -std=c++17 -O1 -Wall -Wextra -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tests/assets.cpp src/{Image,Jpeg,Png,Obj}.cpp -lz -lturbojpeg -o "$RUNNER_TEMP/assets"
+          UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/assets" "$RUNNER_TEMP"
       - name: Build CPython 3.11 and 3.12 stable ABI modules
         run: |
           bash Build.sh
