@@ -1,0 +1,26 @@
+# TheRottenEngine V0.20 | Edit and call be.loadLighting() between frames.
+# Boolean settings accept true or false. Colors are RGB, 0 to 255.
+enabled = true
+shadows = true
+normal_maps = true
+# Direction from the scene toward the sun, in world space (Y is up).
+sun_direction = -0.65 1 0.55
+sun_color = 255 240 216
+sun_intensity = 1.35
+sky_color = 174 206 255
+ground_color = 153 136 130
+ambient = 0.42
+specular = 0.20
+shininess = 48
+exposure = 1
+normal_strength = 1
+# Reflective shadow map, approximate single diffuse bounce. Zero disables it.
+indirect = 0.55
+bounce_radius = 1.6
+# Half-width in world units around the camera. Smaller covers less, in more detail.
+shadow_distance = 24
+shadow_size = 2048
+shadow_bias = 0.65
+shadow_strength = 0.87
+# PCF filter radius in texels (0, 1 or 2).
+shadow_filter = 1

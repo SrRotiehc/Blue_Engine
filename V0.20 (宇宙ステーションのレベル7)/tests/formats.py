@@ -1,4 +1,4 @@
-"""Deterministic 3D and texture fixtures for the Linux development builds."""
+"""Deterministic 3D and texture fixtures for the Linux builds."""
 import base64
 import ctypes
 import json
@@ -131,7 +131,7 @@ def shapes(root):
 
 def run():
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"Compilations"))
-    import BlueEngine as be
+    import tre as be
     gl = ctypes.CDLL("libGL.so.1")
 
     def pixel(x,y=60):
@@ -142,6 +142,7 @@ def run():
 
     be.setFPS(0)
     be.start(160,120,"3D formats")
+    be.setLighting(False)  # Reference colors for texture and geometry tests.
     try:
         with TemporaryDirectory() as tmp:
             root=Path(tmp)

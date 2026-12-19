@@ -24,40 +24,54 @@ void Image::allocate(unsigned w, unsigned h, unsigned limit) {
 }
 
 void Image::extendEdges() {
-    // Give transparent texels their neighbors' RGB so GL_LINEAR leaves no dark
-    // border. Distance stamps keep a pass independent of pixel traversal order.
-    const std::size_t count = rgba.size() / 4;
-    bool clear = false, visible = false;
-    for (std::size_t i = 3; i < rgba.size() && !(clear && visible); i += 4) {
-        clear |= rgba[i] == 0;
-        visible |= rgba[i] != 0;
+    // Preserve alpha and fill only two rings of transparent texels. A frozen
+    // occupancy mask per pass makes the result independent of traversal order.
+    bool clear=false,visible=false;
+    for (std::size_t i=3;i<rgba.size() && !(clear && visible);i+=4) {
+        clear|=rgba[i]==0;
+        visible|=rgba[i]!=0;
     }
     if (!clear || !visible) return;
-    Bytes filled(count);
-    for (int pass = 1; pass <= 2; ++pass) {
-        bool changed = false;
-        for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
-            std::size_t i = std::size_t(y) * width + x;
-            if (rgba[i*4+3] || filled[i]) continue;
-            unsigned sum[3]{}, weight = 0;
-            for (int v = std::max(0, y-1); v <= std::min(height-1, y+1); ++v)
-                for (int u = std::max(0, x-1); u <= std::min(width-1, x+1); ++u) {
-                    std::size_t j = std::size_t(v) * width + u;
-                    unsigned w = rgba[4*j+3];
-                    if (!w && filled[j] && filled[j] < pass) w = 1;
-                    weight += w;
-                    for (int c = 0; c < 3; ++c) sum[c] += w * rgba[4*j+c];
+    using Word=std::uint32_t;
+    const int groups=(width+31)/32,stride=groups+2;
+    const std::size_t size=std::size_t(height+2)*stride;
+    std::vector<Word> mask(size),expanded(size);
+    for (int y=0;y<height;++y) {
+        const auto* src=rgba.data()+std::size_t(y)*width*4;
+        Word* row=mask.data()+(y+1)*stride+1;
+        for (int x=0;x<width;++x) row[x/32]|=Word(src[4*x+3]!=0)<<(x%32);
+    }
+    for (int pass=0;pass<2;++pass) {
+        for (int y=0;y<height;++y) {
+            auto vertical=[&](int j){ return mask[j-stride]|mask[j]|mask[j+stride]; };
+            for (int g=0;g<groups;++g) {
+                int j=(y+1)*stride+1+g;
+                Word bits=vertical(j);
+                Word grown=bits|(bits<<1)|(bits>>1)|(vertical(j-1)>>31)|(vertical(j+1)<<31);
+                if (g==groups-1 && width%32) grown&=(Word(1)<<(width%32))-1;
+                if (!pass) expanded[j]=grown;
+                Word pending=grown & ~mask[j];
+                for (int x=32*g;pending;++x,pending>>=1) {
+                    if (!(pending&1)) continue;
+                    unsigned sum[3]{},weight=0;
+                    for (int v=std::max(0,y-1);v<=std::min(height-1,y+1);++v)
+                        for (int u=std::max(0,x-1);u<=std::min(width-1,x+1);++u) {
+                            const auto* p=rgba.data()+4*(std::size_t(v)*width+u);
+                            unsigned w=p[3];
+                            if (pass && !w) w=(mask[(v+1)*stride+1+u/32]>>(u%32))&1;
+                            weight+=w;
+                            for (int c=0;c<3;++c) sum[c]+=w*p[c];
+                        }
+                    // Every pending pixel borders at least one occupied texel.
+                    auto* dst=rgba.data()+4*(std::size_t(y)*width+x);
+                    for (int c=0;c<3;++c) {
+                        unsigned q=sum[c]/weight,r=sum[c]%weight;
+                        dst[c]=static_cast<Byte>(q+(2*r>weight || (2*r==weight && (q&1))));
+                    }
                 }
-            if (!weight) continue;
-            for (int c = 0; c < 3; ++c) {
-                unsigned q = sum[c] / weight, r = sum[c] % weight;
-                // Round ties to even, matching the V0.15 edge colors.
-                rgba[4*i+c] = static_cast<Byte>(q + (2*r > weight || (2*r == weight && (q & 1))));
             }
-            filled[i] = static_cast<Byte>(pass);
-            changed = true;
         }
-        if (!changed) break;
+        if (!pass) mask.swap(expanded);
     }
 }
 
@@ -212,6 +226,8 @@ Image decodeImage(const Bytes& bytes, unsigned limit) {
 }
 
 Image loadImage(const std::string& path, unsigned limit) {
+    if (path.find('\0')!=std::string::npos)
+        throw std::invalid_argument("Image path contains a null character");
     try {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file) throw std::runtime_error("Cannot open image");

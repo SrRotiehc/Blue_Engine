@@ -1,7 +1,7 @@
-name: Test BlueEngine V0.20
+name: Test TheRottenEngine V0.20
 on:
   push:
-    branches: [dev/v0.20]
+    branches: [dev/v0.20, main]
     paths:
       - 'V0.20 (宇宙ステーションのレベル7)/**'
       - '.github/workflows/v020.yml'
@@ -19,6 +19,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Verify packaged Linux modules
+        run: |
+          cd Compilations
+          sha256sum -c SHA256SUMS
+          for f in tre.abi3.so tre.cpython-311-x86_64-linux-gnu.so; do
+            test "$(nm -D --defined-only "$f" | awk '/ PyInit_/ {print $3}')" = PyInit_tre
+          done
       - uses: actions/setup-python@v6
         with:
           python-version: |
@@ -30,7 +37,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsdl2-dev libgl-dev zlib1g-dev nasm libturbojpeg0-dev libwebp-dev libgl1-mesa-dri libglx-mesa0 xvfb xauth
+          sudo apt-get install -y --no-install-recommends libsdl2-dev libgl-dev zlib1g-dev nasm libturbojpeg0-dev libwebp-dev libgl1-mesa-dri libglx-mesa0 xvfb xauth ffmpeg
           python3.12 -m pip install nanobind==3.1.0
       - name: Restore the static import libraries
         id: formats
@@ -96,6 +103,11 @@ jobs:
           c++ -std=c++17 -O1 -Wall -Wextra -g -fsanitize=address,undefined -fno-omit-frame-pointer \
             tests/assets.cpp src/{Image,Jpeg,Png,Obj,Container}.cpp -lz -lturbojpeg -lwebp -o "$RUNNER_TEMP/assets"
           UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/assets" "$RUNNER_TEMP"
+      - name: Check primitive winding, closed edges and UVs
+        run: |
+          c++ -std=c++17 -O1 -Wall -Wextra -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tests/primitives.cpp src/Primitives.cpp -o "$RUNNER_TEMP/primitives"
+          UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/primitives"
       - name: Check out libjpeg-turbo 3.2.2
         uses: actions/checkout@v6
         with:
@@ -113,18 +125,34 @@ jobs:
           cp "$RUNNER_TEMP/jpeg/libturbojpeg.a" "$RUNNER_TEMP/codec/lib/"
           cp ../.ci-jpeg/src/turbojpeg.h "$RUNNER_TEMP/codec/include/"
           echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/codec:$RUNNER_TEMP/formats" >> "$GITHUB_ENV"
-          echo "BLUEENGINE_STATIC_JPEG=ON" >> "$GITHUB_ENV"
+          echo "TRE_STATIC_JPEG=ON" >> "$GITHUB_ENV"
       - name: Build CPython 3.11 and 3.12 stable ABI modules
         run: |
+          # Build from source even when the checkout includes prebuilt modules.
+          rm -f Compilations/tre.abi3.so Compilations/tre.cpython-311-x86_64-linux-gnu.so
           bash Build.sh
-          grep 'Py_LIMITED_API=0x030[Cc]0000' .build/python-3.12/CMakeFiles/BlueEngine.dir/flags.make
+          grep 'Py_LIMITED_API=0x030[Cc]0000' .build/python-3.12/CMakeFiles/tre.dir/flags.make
           cd Compilations
           test "$(find . -name '*.so' | wc -l)" -eq 2
           for f in *.so; do
             readelf -d "$f" | grep NEEDED
+            test "$(nm -D --defined-only "$f" | awk '/ PyInit_/ {print $3}')" = PyInit_tre
             if readelf -d "$f" | grep -Ei 'libpython|libturbojpeg|libwebp|libassimp'; then exit 1; fi
           done
           sha256sum *.so | tee SHA256SUMS
+      - name: Test audio output and playback controls
+        run: |
+          mkdir -p "$RUNNER_TEMP/tones"
+          for spec in 'wav 48000 pcm_s16le 1' 'aiff 22050 pcm_s16be 2' 'flac 96000 flac 2' 'mp3 44100 libmp3lame 2' 'ogg 32000 libvorbis 1'; do
+            read -r ext rate codec nc <<< "$spec"
+            ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=440:sample_rate=$rate:duration=0.5" -ac "$nc" -c:a "$codec" "$RUNNER_TEMP/tones/tone.$ext"
+          done
+          c++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I.build/audio-codecs tests/audio.cpp src/{Audio,AudioDecode}.cpp $(pkg-config --cflags --libs sdl2) -o "$RUNNER_TEMP/audio"
+          SDL_AUDIODRIVER=dummy UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/audio" "$RUNNER_TEMP/tones"
+          for v in 3.11 3.12 3.13 3.14 3.15; do
+            python$v -I -S -u -X faulthandler tests/audio.py "$RUNNER_TEMP/tones"
+          done
       - name: Render with isolated interpreters and no site packages
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -133,6 +161,7 @@ jobs:
           for v in 3.11 3.12 3.13 3.14 3.15; do
             xvfb-run -a python$v -I -S -u -X faulthandler smoke.py --events
             xvfb-run -a python$v -I -S -u -X faulthandler tests/formats.py
+            xvfb-run -a python$v -I -S -u -X faulthandler tests/primitives.py
           done
           cd Compilations
           sha256sum -c SHA256SUMS
@@ -140,12 +169,12 @@ jobs:
         run: |
           python3.12 -m venv "$RUNNER_TEMP/audit"
           "$RUNNER_TEMP/audit/bin/python" -m pip install -q abi3audit
-          "$RUNNER_TEMP/audit/bin/abi3audit" --verbose --strict --assume-minimum-abi3 3.12 Compilations/BlueEngine.abi3.so
+          "$RUNNER_TEMP/audit/bin/abi3audit" --verbose --strict --assume-minimum-abi3 3.12 Compilations/tre.abi3.so
       - uses: actions/upload-artifact@v6
         with:
-          name: BlueEngine-V0.20-dev-Linux-x86_64
+          name: TRE-V0.20-Linux-x86_64
           path: |
-            V0.20 (宇宙ステーションのレベル7)/Compilations/BlueEngine*.so
+            V0.20 (宇宙ステーションのレベル7)/Compilations/tre*.so
             V0.20 (宇宙ステーションのレベル7)/Compilations/SHA256SUMS
             V0.20 (宇宙ステーションのレベル7)/Compilations/THIRD_PARTY_NOTICES.txt
           if-no-files-found: error

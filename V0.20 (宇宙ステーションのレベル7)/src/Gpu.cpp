@@ -129,7 +129,7 @@ void bindGpu(nanobind::module_& module, const bool& contextActive) {
     // Preserve list indexing, iteration and the numbered V0.15 printout.
     auto builtins = py::module_::import_("builtins");
     py::dict methods;
-    methods["__module__"] = "BlueEngine";
+    methods["__module__"] = module.attr("__name__");
     methods["__str__"] = py::cpp_function(&describe, py::is_method());
     methods["__repr__"] = methods["__str__"];
     py::object listType = builtins.attr("type")("_GPUList", py::make_tuple(builtins.attr("list")), methods);

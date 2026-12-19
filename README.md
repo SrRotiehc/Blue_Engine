@@ -1,180 +1,109 @@
-# TRE, a simple 3D Python Engine (README OUTDATED).
-<table align="right">
-  <tr>
-    <td>
-      <img src="TRE_logo.png" width="200" alt="TRE Logo">
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      TheRottenEngine
-    </td>
-  </tr>
-</table>
-<br>
+<img align="right" src="TRE_logo.png" width="170" alt="TheRottenEngine logo">
 
-By SrRotiehc, 2026.
-See [Compile](#compile) to install a prebuilt module or build from source. The API examples below follow the latest release.
+# TheRottenEngine (TRE)
 
-Latest Version:
-V0.15 (Erl King)
+**V0.20 · 宇宙ステーションのレベル7**
 
-Developing:
-V0.20 (宇宙ステーションのレベル7)
+A 3D engine for Python by SrRotiehc. Write game logic in Python and use a native C++17 module for graphics, input, model animation, physics and audio. TRE uses OpenGL 3.3 and SDL2 on Linux x86_64.
 
-(This is a experimental version with LOTS of resources missing)
+[Get the modules](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/Compilations/) · [Read the V0.20 guide](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md) · [Changes since V0.15](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/CHANGES.md) · [Compile](#compile)
 
-```python
-import BlueEngine as be
-```
-## Window and Loop
+## Install
 
-| Function | Description |
-|---|---|
-| `start(width=1600, height=800, title="Blue Engine", resizable=False)` `*` | Create the window and the context alongside with other basic parameters, it will give an error if it's called twice. With `resizable=True` the player can resize the window and switch fullscreen on and off with `F11` or `Alt`+`Enter` (the drawing adapts to the size of the window by itself, and the script still receives those keys). It needs a driver with OpenGL 3.3. |
-| `quit()` `*` | Closes the window and clear the cache, can be called twice even though it is not recommended. |
-| `running()` → `bool` `*` | `True` Function that checks if the instance is running, will return true if so unless the player closes the window (X, Alt F4...) or `stop()`/`quit()` are called. |
-| `stop()` `*` | Ask to stop (`running()` becomes `False`). |
-| `windowTitle(title)` | Changes the window title. |
-| `deltaTime()` → `float` `*` | Seconds between the last two frames (the last two `flip()`), limited to 0.1s. The first frame uses 1/60. |
-| `setFPS(fps=None)` | Limits the frame rate: a number = limit in frames per second, `0` = no limit, no value = the default (vsync, the monitor refresh rate). With a number or `0` the vsync is turned off. It can be called before or after `start()`. Text or `True`/`False` → `TypeError`, a negative number, `nan` or `inf` → `ValueError`. |
-| `gpuName()` → `str` | Name of the GPU that OpenGL is really using, for example `"NVIDIA GeForce RTX 3060/PCIe/SSE2"`. Something like `llvmpipe` means that the CPU is drawing instead of a graphics card. It needs `start()` first (`RuntimeError`). |
-| `setGPU(index=None)` `*` | Lists the GPUs of the computer and chooses the one that the engine uses: `setGPU()` uses the system default, `setGPU(n)` uses the GPU number `n`. It always returns the list of GPUs, so `print(setGPU())` shows them numbered, with the default and the chosen one marked. It must be called **before** `start()` (after it, only the listing works and a number gives `RuntimeError`). A number that is not a GPU → `ValueError`, not an integer (or `True`/`False`) → `TypeError`. Linux only for now (the GPUs are read from `/sys/bus/pci`; if none is found the list is empty and the system default is used). |
-| `ver()` `*` | Prints the version of the engine and of what it depends on (Python, nanobind from V0.15 onward / pybind11 on earlier versions, SDL2, OpenGL, numpy, Pillow and the C++ compiler used to build it). It works before `start()` too, but the OpenGL line only shows up after it (it needs the window). |
+Use standard CPython with the GIL, SDL2 2.0.16 or newer, zlib and an OpenGL 3.3 driver. Copy the matching file from [Compilations](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/Compilations/) into your game directory. Keep its filename. You can place both files side by side.
 
-## Inputs
+| Python | Linux x86_64 extension |
+| --- | --- |
+| 3.11 | `tre.cpython-311-x86_64-linux-gnu.so` |
+| 3.12, 3.13, 3.14, 3.15 | `tre.abi3.so` |
 
-The inputs are updated by themselves: `flip()` reads the keyboard, the mouse and the closing of the window at the end of every frame, so these functions report what happened since the previous `flip()` (there is nothing to call to read the events).
+The V0.20 binaries include the model importers and image and audio decoders. No Python packages are needed at runtime. Run `sha256sum -c SHA256SUMS` inside the compilation directory to verify both files.
 
-Keyboard input names are the same as the SDL: `"w"`, `"space"`, `"escape"`, `"left shift"`, `"up"`… (invalid name → `ValueError`).
+## Your first scene
 
-| Function | Description |
-|---|---|
-| `keyDown(key)` → `bool` `*` | `True` While it is being hold. |
-| `keyPressed(key)` → `bool` `*` | `True` Only in the frame that it was pressed (ignores auto-repeat). |
-| `mousePos()` → `(dx, dy)` `*` | How much the mouse has moved (for its position in the window use `mousePosXY()`). |
-| `mousePosXY()` → `(x, y)` `*` | Position of the mouse in the window, in pixels (`(0, 0)` is the top-left corner). |
-| `mouseScroll()` → `(x, y)` `*` | How much the mouse wheel moved during the frame, it is `(0, 0)` when it didn't move. `y > 0` is the wheel rolled forward (away from you) and `y < 0` backward; `x` is the horizontal wheel/touchpad (`> 0` to the right). Each notch counts 1 and fast rolls inside one frame add up. The "natural scrolling" of the system is undone, so the numbers follow the real movement of the wheel. |
-| `mouseBTDown(button)` → `bool` `*` | `True` While a mouse button is being held. Button: `"left"`, `"middle"`, `"right"`, `"x1"`, `"x2"` (not case sensitive) or a number from 1 to 5 (1 = left, 2 = middle, 3 = right, 4 and 5 = side buttons). Unknown name or number out of range → `ValueError`, other types (including `True`/`False`) → `TypeError`. |
-| `mouseBTPressed(button)` → `bool` `*` | `True` Only in the frame that the button was pressed. Same buttons as `mouseBTDown`. |
-| `setMouseCap(True)` | `True` Hides the mouse and starts checking only it movement. |
-| `mouseCap()` → `bool` | Returns if the mouse is being captured. |
-
-## Draw/Render
-
-Frame order: `model.render()` of each model → `hud.render()` of each HUD → `flip()`. The screen is cleared by itself at the start of every frame with the color of `windowColor()`, so there is nothing to call to clear it.
-
-| Function | Description |
-|---|---|
-| `windowColor(color=(0,0,0))` | Sets the color of the window background, `(r, g, b)` with each value from 0 to 255 (black if it is never called). The screen is cleared with it automatically at the start of every frame (at the first `render()` of the frame, or at `flip()` if nothing was drawn). It can be called before `start()`. If it is called before the first `render()` of a frame it is used in that same frame, if it is called after, it is used from the next frame. |
-| `flip()` `*` | Shows what was drawn in the screen and starts the next frame (use it once at the end of each render loop). It also reads the keyboard, the mouse and the closing of the window by itself and measures the time of the frame for `deltaTime()`, after the wait of `setFPS()`. |
-| `setShade(color)` | Global RGB color scheme for everything. `(255,255,255)` = no changes. HUDs are not affected. |
-| `setWireframe(on)` | `True` draw the lines of each face (recommended only for debug). It is applied at the start of each frame, and HUDs are always filled. |
-
-## Angles
-
-Every angle of the engine goes from 0 to 360 degrees (`360` is the same as `0`). An angle that is given outside of that range → `ValueError`, and an angle that is read is always inside it (so `-30` is read as `330`). For a negative angle use `360 - x` (or `x % 360` in python). This is valid for `yaw()`, `pitch()`, `rotation()`, `loadModel(rotation=...)`, `loadHud(rotation=...)` and `hud.render(rotation=...)` (the `fov` is not an angle of this kind: see the camera).
-
-The values of the `rotate()` methods are **not** angles, they are how much to turn: they can be negative (turns to the other side) and bigger than 360 (more than a full turn). Only `nan` and `inf` are errors (`ValueError`), and the result that stays is always from 0 to 360.
-
-## Camera — object `BlueEngine.camera`
-
-If called with values, apply them; If not, it returns the base values.
-
-| Function | Description |
-|---|---|
-| `camera.pos()` / `pos(x, y, z)` / `pos((x, y, z))` | Starter camera position (starts at): `(0, 0, 5)`. |
-| `camera.yaw()` / `yaw(degrees)` | Horizontal rotation, 0 to 360 (see Angles). Positive turns to the right: `90` is turned to the right and `270` to the left. |
-| `camera.pitch()` / `pitch(degrees)` | Vertical rotation, limited to ±89°, 0 to 360 (see Angles). Positive looks down: `1` to `89` looks down and `271` to `359` looks up (the camera stops at those limits: `90` to `180` becomes `89` and `181` to `270` becomes `271`). |
-| `camera.fov()` / `fov(degrees)` | FOV (60 if not changed). It must be greater than 0 and less than 180 (`ValueError` if not). |
-| `camera.rotate(yaw=0, pitch=0)` | **Turns** the camera by those amounts (good for mouse looking, like `rotate(dx*0.1, dy*0.1)`): they can be negative and bigger than 360 (see Angles). `yaw` positive turns to the right and `pitch` positive looks down (it stops at the limits). Both values are checked before anything changes. |
-
-To walk in the direction it is looking at a horizontal plane (needs the math module for python):
-`front = (sin(yaw), 0, -cos(yaw))` and `right = (cos(yaw), 0, sin(yaw))`, with `yaw` in radians.
-
-## Models
+Save this script beside the module and run it with Python. The cube rotates at 60 degrees per second. Press Escape to exit or F11 to switch fullscreen modes.
 
 ```python
-loadModel(obj="", texture="", pos=(0,0,0), scale=1.0, rotation=(0,0,0), transparent=False) -> Model
+import tre
+
+tre.start(960, 540)
+try:
+    cube = tre.loadModel("cube", color=(255, 156, 54), rotation=(20, 0, 0))
+    while tre.running():
+        if tre.keyPressed("escape"):
+            break
+        cube.rotate(y=60 * tre.deltaTime())
+        cube.render()
+        tre.flip()
+finally:
+    tre.quit()
 ```
 
-| `obj` | `texture` | Result |
-|---|---|---|
-| ✔ | ✔ | Model `.obj` with texture. |
-| ✔ | — | Model `.obj` without texture (color of `setShade`). |
-| — | ✔ | **2D Plane** (“paper”): height of 1, width in proportion as the image, in the XY plane turned to +Z, visible on both sides. |
-| — | — | **Blank Plane** 1×1, no texture, with `setShade` color. With `transparent=True` turns invisible. |
+### Moving from BlueEngine V0.15
 
-- `transparent=True` Allows the alpha channel on a .png texture. Without texture, it becomes invisible.
-- `scale` Accepts a single number or `(x, y, z)`. Positive multiplies, negative divides (`-2` = half), `0` stays the same.
-- `rotation` is `(x, y, z)` in degrees, each from 0 to 360 (see Angles).
-- Erros (`RuntimeError`): `start()` wasn't called, or `.obj`/texture weren't able to load.
-- Just `loadModel()` without a model or texture does not create an error, it just creates a blank plane.
-
-### Methods of `Model`
-
-As in the camera, with values it uses them, without it returns.
-
-| Method | Description |
-|---|---|
-| `pos()` / `pos(x, y, z)` / `pos((x, y, z))` | Position. |
-| `scale()` / `scale(x, y, z)` / `scale(single_value_or(x,y,z))` | Scale (the read value is alredy the final result: `scale(-2)` reads `0.5`). |
-| `rotation()` / `rotation(x, y, z)` / `rotation((x, y, z))` | Rotation in degrees, each from 0 to 360 (see Angles). The three values are checked before any of them changes. |
-| `move(x=0, y=0, z=0)` | Adds to the position. |
-| `rotate(x=0, y=0, z=0)` | Turns the model by these amounts: they can be negative and bigger than 360 (see Angles). The three values are checked before any of them changes. |
-| `transparent()` / `transparent(on)` | Reads/Turn on or off the transparency. |
-| `render()` | Draws the model right away (call it anywhere in the frame, before `flip()`). |
-| `unload()` | Clears everything that the model has in the GPU (texture and geometry), it already happens when the engine is closed. After it the model is not drawn anymore. |
-
-## HUD
-
-2D images drawn over the screen (health bars, crosshairs, menus...). A HUD is not a 3D model: it ignores the camera, `setShade` and `setWireframe`, and it is drawn by its own pipeline in the GPU.
+Replace `import BlueEngine as be` with the following line to keep the `be.*` calls in your game.
 
 ```python
-loadHud(image, pos=(0,0), size=None, rotation=0, opacity=1.0, transparent=True) -> Hud
+import tre as be
 ```
 
-- `image` Path of an image (same formats as the textures). `start()` wasn't called, or the image wasn't able to load → `RuntimeError`.
-- `pos` `(x, y)` of the top-left corner of the image, in pixels of the window. `(0, 0)` is the top-left corner of the window and y goes down (the same as `mousePosXY()`).
-- `size` `(width, height)` in pixels, `None` = the size of the image. A negative value → `ValueError`.
-- `rotation` In degrees, from 0 to 360 (see Angles), counterclockwise, around the center of the image.
-- `opacity` From 0 (invisible) to 1. A value outside of that is cut to the range.
-- `transparent` `True` = the alpha channel of the image counts (PNG with transparent areas), `False` = the image is drawn opaque.
-- A HUD is drawn right away, in the order of the `render()` calls: what is rendered later stays on top. Render the HUDs after the 3D models of the frame (a 3D model rendered after a HUD covers it).
+Use the new binary. Renaming an old extension leaves its Python entry point unchanged. Run `python3 -c 'import tre as be; print(be.__file__); be.ver()'` to check the module and its version.
 
-### Methods of `Hud`
+Lighting is enabled by default. To keep the older flat look, call `be.setLighting(False)` after `be.start()`. For a single model, use `be.loadModel("cube", lit=False, castShadow=False, receiveShadow=False)`. If you read pixels with OpenGL, call `be.renderScene()` before the readback. See the [migration notes](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/CHANGES.md) for changes to fullscreen shortcuts, image loading and render order.
 
-As in the camera and the models, with values it uses them, without it returns.
+## Examples
 
-| Method | Description |
-|---|---|
-| `pos()` / `pos(x, y)` / `pos((x, y))` | Position of the top-left corner, in pixels of the window. |
-| `size()` / `size(width, height)` / `size((width, height))` | Size in pixels (it starts as the size of the image). A negative value → `ValueError`. |
-| `rotation()` / `rotation(degrees)` | Rotation from 0 to 360 (see Angles), counterclockwise, around the center of the image. |
-| `opacity()` / `opacity(value)` | From 0 to 1 (a value outside of that is cut to the range). |
-| `transparent()` / `transparent(on)` | Reads/Turn on or off the use of the alpha channel of the image. |
-| `move(x=0, y=0)` | Adds to the position. |
-| `rotate(degrees)` | Turns the HUD by this amount: it can be negative and bigger than 360 (see Angles). |
-| `imageSize()` → `(width, height)` | Size of the image file in pixels. |
-| `render(pos=None, size=None, rotation=None, opacity=None, transparent=None)` | Draws the HUD. The parameters are optional and they stay changed for the next frames (`None` = keeps the current one), like `hud.render((10, 20))`. They are all checked before anything changes, so a wrong value leaves the HUD as it was and nothing is drawn. As it is drawn right away, the same HUD can be drawn in several places in one frame: `icon.render((10, 10)); icon.render((80, 10))`. |
-| `unload()` | Clears the image from the GPU, it already happens when the engine is closed. After it the HUD is not drawn anymore. |
+Run the demos from the V0.20 folder. For a local checkout on Linux, run `PYTHONPATH=Compilations python3 animation_demo.py` to load the module without copying it. Keep `Scout.gltf` and the other example files together.
 
-## Types of models to use
+| Example | Controls |
+| --- | --- |
+| [Animation and model editing](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/animation_demo.py) | 1, 2 and 3 switch clips. Space pauses, E extends the antenna and R resets it. |
+| [Lighting and shadows](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/lighting_demo.py) | L toggles lighting and R reloads [lighting.txt](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/lighting.txt). |
+| [Lighting on one model](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/model_lighting_demo.py) | L, C and R switch lighting, casting and reception on the right robot. |
+| [Physics](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/physics_demo.py) | A and D move, Space jumps and R resets the scene. |
+| [Rendering](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/rendering_demo.py) | 1, 2 and 3 toggle GPU skinning, instancing and HUD batching. |
 
-- **Model `.obj`:** lines `v`, `vt` e `f` (formats `v`, `v/vt`, `v/vt/vn` e `v//vn`, so is the negative ones). Faces with 4 or more vertices are turned into triangles. Normals and materials (`.mtl`) are ignored.
-- **Texture:** any image format that Pillow can open (PNG, JPG…), converts to RGBA (the images of `loadHud` work the same way).
+## API guide
 
-## Direct Functions (not recommended to use)
+| Topic | Guide |
+| --- | --- |
+| Assets | [3D files and textures](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#load-models-and-textures) · [Built-in shapes](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#built-in-shapes) · [HUD and pivots](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#hud-shapes) |
+| Motion | [Animations and mesh editing](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#model-animation-and-editing) · [Physics](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#3d-physics) |
+| Graphics | [Lights, normals and shadows](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#raster-lighting-and-shadows) · [Rendering performance](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#skinning-instancing-and-hud-batching) |
+| Display | [Windows and monitors](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#window-controls) · [Internal resolution](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#internal-resolution) |
+| Audio | [Loading and controlling sounds](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#play-sounds) |
 
-`_start`, `_quit`, `_flip`, `_pollRaw`, `_keyHeld`, `_scancode`, `_mouseHeld`, `_mousePosXY`, `_ticks`, `_versions` — pure SDL layers that `main.py` uses to build the functions above.
+### Game loop and input
 
----
+- Call `start()` once, create reusable assets, draw 3D models followed by the HUD and call `flip()` once per frame. The engine clears the background with `windowColor((r,g,b))`, presents the frame, reads events and advances automatic simulation. `stop()` ends the loop and `quit()` releases resources.
+- `deltaTime()` returns seconds, initially 1/60 and capped at 0.1. `setFPS()` uses vsync, `setFPS(0)` removes the limit and a positive value sets a cap. Use `setGPU()` to list GPUs and `setGPU(index)` before startup to select one. Read `gpuName()` after startup.
+- `keyDown("w")` checks whether a key is held. `keyPressed("space")` detects a new press. Use `mouseBTDown("left")` and `mouseBTPressed("left")` for buttons. Other names include `middle`, `right`, `x1` and `x2`.
+- `mousePos()` reads relative movement, `mousePosXY()` reads absolute HUD coordinates and `mouseScroll()` reads horizontal and vertical wheel motion. Use `setMouseCap(True)` for relative mouse control and `mouseCap()` to check the state.
+
+### Camera and objects
+
+- The camera starts at `(0, 0, 5)` with a 60-degree field of view. Use `camera.pos()`, `camera.yaw()`, `camera.pitch()` and `camera.fov()` as getters or pass a value to set them. `camera.rotate(yaw, pitch)` adds a relative turn. Positive pitch looks down and vertical movement stops at 89 degrees in either direction.
+- Absolute angles use degrees from 0 to 360, with 360 wrapping to zero. Relative rotation accepts signed values. A model supports `pos()`, `move()`, `rotation()`, `rotate()`, `scale()`, `transparent()` and `color()`. Positive model scales multiply, negative values divide by their magnitude and zero uses the original size.
+- HUD positions use pixels from the top left. Use `hud.size()`, `hud.imageSize()`, `hud.opacity()` and `hud.render()`. A model or HUD can release its resources early with `unload()`. The 3D controls `setShade((r,g,b))` and `setWireframe(True)` leave the HUD unchanged.
 
 ## Compile
 
-### BlueEngine V0.15 (Erl King) and later
+### TheRottenEngine V0.20
 
-Starting with V0.15, each BlueEngine release uses two Linux x86_64 extensions. Use the files from the engine release you want. The shared ABI covers CPython versions within that release.
+Follow the [V0.20 build guide](V0.20%20%28%E5%AE%87%E5%AE%99%E3%82%B9%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%81%AE%E3%83%AC%E3%83%99%E3%83%AB7%29/README.md#build) for compiler and library dependencies. From the repository root, use the builder in the version directory.
+
+```bash
+cd "V0.20 (宇宙ステーションのレベル7)"
+python3.12 -m pip install nanobind==3.1.0
+bash Build.sh
+python3.12 -I -S smoke.py --events
+```
+
+The builder requires CPython 3.11 and 3.12 with headers. It checks which extension each installed interpreter imports. The [Linux workflow](.github/workflows/v020.yml) builds and tests both files with CPython 3.11 through 3.15. The repository root builder is for V0.05 and V0.10.
+
+### BlueEngine V0.15 and earlier
+
+Older versions keep their original `import BlueEngine as be` and require NumPy and Pillow. See the [V0.15 API and build instructions](https://github.com/SrRotiehc/TheRottenEngine/blob/510a1e64dfcabb1a61292469db0396508fac6671/README.md).
 
 | Standard CPython with the GIL | File in [V0.15 / Compilations](V0.15%20%28Erl%20King%29/Compilations/) |
 | --- | --- |
@@ -205,7 +134,7 @@ Use the `Build.sh` inside the selected version directory. The repository root sc
 - Arch — `sudo pacman -S base-devel cmake pkgconf sdl2-compat mesa` and install both Python versions separately.
 - openSUSE — `sudo zypper install gcc-c++ cmake pkg-config SDL2-devel Mesa-libGL-devel python311-devel python312-devel`
 
-Run these commands from the repository root in environments with pip available. For a later release, change the directory to that version's folder.
+Run these commands from the repository root in environments with pip available.
 
 ```bash
 python3.11 -m pip install numpy pillow
@@ -220,32 +149,13 @@ The script builds the CPython 3.11 module and uses CPython 3.12 as the minimum s
 
 For a rendering check, run `python smoke.py` from the version directory with a graphical display available. It checks the imported file, opens a small window, draws a textured OBJ and a HUD, verifies their pixels and closes the window.
 
-### BlueEngine versions before V0.15
+### BlueEngine V0.05 and V0.10
 
-Use a separate `.so` for each Python version. Copy the root `Build.sh` into the older version directory alongside `BlueEngine.cpp` and `main.py` and run the commands below there.
-
-Dependencies (only for linux by now)
-(Debian/Ubuntu): `sudo apt install g++ libsdl2-dev libgl-dev` 
-(Fedora): `dnf install gcc-c++ SDL2-devel mesa-libGL-devel python3-devel`
-(Arch): `pacman -S base-devel sdl2-compat mesa python python-pip`
-(openSUSE): `zypper install gcc-c++ SDL2-devel Mesa-libGL-devel python3-devel`
-And for each Python version:
-`python3.X -m pip install pybind11 numpy pillow` (numpy and Pillow are necessary in order to run).
-You may need to create a .venv on the folder of your project with the dependencies in order to run
+Use a separate extension for each Python version. Install the C++ compiler, SDL2, OpenGL and Python development packages for your distribution. Copy the repository root `Build.sh` into the old version folder alongside `BlueEngine.cpp` and `main.py`. Run the following commands there for each required interpreter.
 
 ```bash
-bash Build.sh                       # python3.11, 3.12, 3.13 e 3.14
-bash Build.sh python3.12            # only one version
-bash Build.sh python3.12 python3.14 # others
+python3.12 -m pip install pybind11 numpy pillow
+bash Build.sh python3.12
 ```
 
-The `BlueEngine.cpp` and `main.py` need to be on the same folder (the `main.py` is integrated on the `.so` during the compilation; if not so, compile again). Each `.so` only works for it version of Python.
-
-Manual comand for a version:
-
-```bash
-g++ -O2 -std=c++17 -shared -fPIC -fvisibility=hidden \
-    $(python3.12 -m pybind11 --includes) $(pkg-config --cflags sdl2) \
-    BlueEngine.cpp -o BlueEngine$(python3.12 -c "import sysconfig;print(sysconfig.get_config_var('EXT_SUFFIX'))") \
-    $(pkg-config --libs sdl2) -lGL
-```
+To build several targets, use `bash Build.sh python3.12 python3.14`. Rebuild after editing the embedded `main.py`. The [legacy instructions](https://github.com/SrRotiehc/TheRottenEngine/blob/510a1e64dfcabb1a61292469db0396508fac6671/README.md#blueengine-versions-before-v015) also cover manual compilation.

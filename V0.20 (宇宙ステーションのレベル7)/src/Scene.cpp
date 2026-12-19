@@ -1,4 +1,7 @@
 #include "Assets.h"
+#include "Animation.h"
+#include <algorithm>
+#include <unordered_set>
 #include "AssetPath.h"
 #include <assimp/DefaultIOSystem.h>
 #include <assimp/Importer.hpp>
@@ -46,12 +49,88 @@ std::string decodePath(std::string value) {
     return out;
 }
 
+anim::Vec vector(const aiVector3D& p) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+        throw std::runtime_error("Invalid node transform");
+    return {float(p.x),float(p.y),float(p.z)};
+}
+anim::Quat quaternion(const aiQuaternion& q) {
+    double n=std::sqrt(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w);
+    if (!(n>0 && std::isfinite(n))) throw std::runtime_error("Invalid animation rotation");
+    return {float(q.x/n),float(q.y/n),float(q.z/n),float(q.w/n)};
+}
+anim::Matrix affine(const aiMatrix4x4& m) {
+    anim::Matrix out;
+    for (int i=0;i<3;++i) for (int j=0;j<4;++j) {
+        out.m[i][j]=float(m[i][j]);
+        if (!std::isfinite(out.m[i][j])) throw std::runtime_error("Invalid transform matrix");
+    }
+    return out;
+}
+
 struct SceneReader {
     const aiScene& scene;
     fs::path root;
     bool useMaterials;
     bool gltf;
     MeshData mesh;
+    anim::Rig rig;
+    std::unordered_map<const aiNode*,unsigned> indices;
+    std::unordered_map<std::string,unsigned> originalNames;
+    // Register the entire hierarchy before processing meshes. A mesh can
+    // reference a joint in a later sibling, including an unrendered node.
+    void gather(const aiNode& node,unsigned parent=0,unsigned depth=0) {
+        if (depth>512 || rig.nodes.size()>=1000000) throw std::runtime_error("Excessive node hierarchy");
+        unsigned id=unsigned(rig.nodes.size());
+        std::string raw=node.mName.C_Str(),name=raw.empty()?"Node"+std::to_string(id):raw;
+        while (!rig.names.emplace(name,id).second) name+="#"+std::to_string(id);
+        originalNames.emplace(raw,id);
+        indices.emplace(&node,id);
+        aiVector3D p,s;
+        aiQuaternion q;
+        node.mTransformation.Decompose(s,q,p);
+        // A zero-scale node has no unique rotation. Its exact matrix is
+        // retained for use when its transform is not animated.
+        if (s.x==0 || s.y==0 || s.z==0) q=aiQuaternion(1,0,0,0);
+        rig.nodes.push_back({name,parent,{vector(p),quaternion(q),vector(s)},affine(node.mTransformation),false});
+        for (unsigned i=0;i<node.mNumChildren;++i) gather(*node.mChildren[i],id,depth+1);
+    }
+    void clips() {
+        std::unordered_set<std::string> names;
+        for (unsigned i=0;i<scene.mNumAnimations;++i) {
+            const auto& a=*scene.mAnimations[i];
+            anim::Clip clip;
+            clip.name=a.mName.C_Str();
+            if (clip.name.empty()) clip.name="Animation"+std::to_string(i);
+            while (!names.insert(clip.name).second) clip.name+="#"+std::to_string(i);
+            double hz=a.mTicksPerSecond>0 ? a.mTicksPerSecond : 25.0;
+            clip.seconds=std::max(0.,a.mDuration/hz);
+            auto convert=[&](auto* keys,unsigned count,auto& out,auto decode) {
+                out.reserve(count);
+                for (unsigned j=0;j<count;++j) {
+                    double t=keys[j].mTime/hz;
+                    if (!std::isfinite(t)) throw std::runtime_error("Invalid animation time");
+                    out.push_back({t,decode(keys[j].mValue)});
+                    clip.seconds=std::max(clip.seconds,t);
+                }
+                std::stable_sort(out.begin(),out.end(),[](auto& a,auto& b){ return a.time<b.time; });
+            };
+            for (unsigned j=0;j<a.mNumChannels;++j) {
+                auto& c=*a.mChannels[j];
+                auto node=originalNames.find(c.mNodeName.C_Str());
+                if (node==originalNames.end()) continue;
+                anim::Track t{};
+                t.node=node->second;
+                convert(c.mPositionKeys,c.mNumPositionKeys,t.positions,vector);
+                convert(c.mRotationKeys,c.mNumRotationKeys,t.rotations,quaternion);
+                convert(c.mScalingKeys,c.mNumScalingKeys,t.scales,vector);
+                if (!t.positions.empty() || !t.rotations.empty() || !t.scales.empty())
+                    clip.tracks.push_back(std::move(t));
+            }
+            if (clip.seconds>0 && std::isfinite(clip.seconds) && !clip.tracks.empty())
+                rig.clips.push_back(std::move(clip));
+        }
+    }
     std::vector<unsigned> channels;
     std::vector<bool> seen;
     std::unordered_map<const aiTexture*, std::shared_ptr<TextureRef>> images;
@@ -111,6 +190,12 @@ struct SceneReader {
                       source.GetTexture(aiTextureType_DIFFUSE,0,&name,nullptr,&channels[i]) == AI_SUCCESS;
         if (useMaterials) {
             if (mapped) surface.texture = texture(name);
+            unsigned normalUV=0;
+            if (source.GetTexture(aiTextureType_NORMALS,0,&name,nullptr,&normalUV)==AI_SUCCESS &&
+                (!mapped || channels[i]==normalUV)) {
+                surface.normalMap=texture(name);
+                channels[i]=normalUV;
+            }
             aiColor4D c(1.f,1.f,1.f,1.f);
             if (source.Get(AI_MATKEY_BASE_COLOR, c) != AI_SUCCESS)
                 source.Get(AI_MATKEY_COLOR_DIFFUSE, c);
@@ -121,7 +206,7 @@ struct SceneReader {
         return channels[i];
     }
 
-    void append(const aiMesh& part, const aiMatrix4x4& world) {
+    void append(const aiMesh& part, const aiMatrix4x4& world, unsigned node) {
         if (!(part.mPrimitiveTypes & aiPrimitiveType_TRIANGLE) || !part.HasPositions() || !part.HasFaces()) return;
         unsigned uv = material(part.mMaterialIndex);
         if (uv >= AI_MAX_NUMBER_OF_TEXTURECOORDS || !part.HasTextureCoords(uv)) uv = 0;
@@ -131,7 +216,38 @@ struct SceneReader {
         if (base + part.mNumVertices > 16u*1024*1024 ||
             mesh.indices.size() + std::size_t(part.mNumFaces)*3 > 64u*1024*1024)
             throw std::runtime_error("Model exceeds the static geometry budget");
+        // Vertex data is already in model coordinates. Undo that bake before
+        // applying each animated node or each joint's inverse bind matrix.
+        auto inverse=world;
+        if (inverse.Determinant()!=0) inverse.Inverse();
+        else inverse=aiMatrix4x4{};
+        rig.parts.push_back({unsigned(base),part.mNumVertices,node,affine(inverse)});
+        for (unsigned j=0;j<part.mNumBones;++j) {
+            const auto& bone=*part.mBones[j];
+            auto target=originalNames.find(bone.mName.C_Str());
+            if (target==originalNames.end()) continue;
+            unsigned joint=unsigned(rig.joints.size());
+            rig.nodes[target->second].joint=true;
+            rig.joints.push_back({target->second,affine(bone.mOffsetMatrix*inverse)});
+            for (unsigned k=0;k<bone.mNumWeights;++k) {
+                auto& w=bone.mWeights[k];
+                if (w.mVertexId>=part.mNumVertices || !std::isfinite(w.mWeight) || w.mWeight<0)
+                    throw std::runtime_error("Invalid skin weight");
+                if (w.mWeight>0) rig.weights.push_back({unsigned(base+w.mVertexId),joint,float(w.mWeight)});
+            }
+        }
+        aiMatrix3x3 normalMatrix(world);
+        bool useNormals = part.HasNormals() && std::abs(normalMatrix.Determinant())>1e-12f;
+        if (useNormals) normalMatrix.Inverse().Transpose();
         for (unsigned i=0; i<part.mNumVertices; ++i) {
+            std::array<float,3> normal{};
+            if (useNormals) {
+                auto n = normalMatrix * part.mNormals[i];
+                auto length = n.Length();
+                if (std::isfinite(length) && length>1e-10f)
+                    normal = {n.x/length,n.y/length,n.z/length};
+            }
+            mesh.normals.push_back(normal);
             auto pos = world * part.mVertices[i];
             // Assimp normalizes UV origins to bottom left, including glTF.
             float u = mapped ? part.mTextureCoords[uv][i].x : 0.f;
@@ -162,7 +278,7 @@ struct SceneReader {
         for (unsigned i=0; i<node.mNumMeshes; ++i) {
             auto index=node.mMeshes[i];
             if (index>=scene.mNumMeshes) throw std::runtime_error("Invalid scene mesh");
-            append(*scene.mMeshes[index], world);
+            append(*scene.mMeshes[index], world, indices.at(&node));
         }
         for (unsigned i=0; i<node.mNumChildren; ++i) visit(*node.mChildren[i], world, depth+1);
     }
@@ -184,7 +300,10 @@ MeshData loadMesh(const std::string& path, bool materials) {
     if (!scene || !scene->mRootNode)
         throw std::runtime_error("Cannot load " + path + ": " + importer.GetErrorString());
     SceneReader reader(*scene, file.parent_path(), materials, gltf);
+    reader.gather(*scene->mRootNode);
+    reader.clips();
     reader.visit(*scene->mRootNode, aiMatrix4x4{});
+    reader.mesh.rig=std::make_shared<anim::Rig>(std::move(reader.rig));
     if (reader.mesh.indices.empty()) throw std::runtime_error("No triangles in " + path);
     return std::move(reader.mesh);
 }

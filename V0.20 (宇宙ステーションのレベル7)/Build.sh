@@ -71,12 +71,12 @@ build_target() {
     echo "[configure] CPython $target using $python"
     cmake -S "$ENGINE_DIR" -B "$build_dir" \
         -DCMAKE_BUILD_TYPE=Release \
-        -DBLUEENGINE_STATIC_JPEG="${BLUEENGINE_STATIC_JPEG:-OFF}" \
+        -DTRE_STATIC_JPEG="${TRE_STATIC_JPEG:-OFF}" \
         -DCMAKE_CXX_COMPILER="${CXX:-c++}" \
         -DPython_EXECUTABLE="$python_path" \
         -Dnanobind_DIR="$NB_CMAKE_DIR" \
         -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$OUTPUT_DIR" \
-        -DBLUEENGINE_PYTHON_TARGET="$target"
+        -DTRE_PYTHON_TARGET="$target"
 
     echo "[compile] CPython $target"
     cmake --build "$build_dir" --config Release --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}"
@@ -86,16 +86,16 @@ build_target "$PY311" "3.11"
 build_target "$PY312" "3.12"
 
 # Remove old interpreter-specific binaries for Python 3.12+.
-# Otherwise the import system may choose them before BlueEngine.abi3.so.
-find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'BlueEngine.cpython-312-*.so' -delete
-find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'BlueEngine.cpython-313-*.so' -delete
-find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'BlueEngine.cpython-314-*.so' -delete
-find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'BlueEngine.cpython-315-*.so' -delete
+# Otherwise the import system may choose them before tre.abi3.so.
+find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'tre.cpython-312-*.so' -delete
+find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'tre.cpython-313-*.so' -delete
+find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'tre.cpython-314-*.so' -delete
+find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'tre.cpython-315-*.so' -delete
 
 echo
 echo "[done] Built extension files:"
 find "$OUTPUT_DIR" -maxdepth 1 -type f \
-    \( -name 'BlueEngine.cpython-311-*.so' -o -name 'BlueEngine.abi3.so' \) \
+    \( -name 'tre.cpython-311-*.so' -o -name 'tre.abi3.so' \) \
     -printf '  %f\n' | sort
 
 echo
@@ -109,9 +109,13 @@ import sys
 
 directory = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(directory))
-import BlueEngine
+import tre
+import tre as be
 
-actual = Path(BlueEngine.__file__).resolve()
+if tre is not be or tre.__name__ != "tre" or tre.__version__ != "0.20":
+    raise SystemExit("Expected TheRottenEngine V0.20 with a shared module state")
+
+actual = Path(tre.__file__).resolve()
 expected = directory / sys.argv[2]
 if actual != expected:
     raise SystemExit(f"Expected {expected}, loaded {actual}")
@@ -120,8 +124,8 @@ PYTEST
 }
 
 suffix="$("$PY311" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')"
-check_extension "$PY311" "BlueEngine$suffix"
-check_extension "$PY312" "BlueEngine.abi3.so"
+check_extension "$PY311" "tre$suffix"
+check_extension "$PY312" "tre.abi3.so"
 for minor in 13 14 15; do
     interpreter="python3.$minor"
     if ! command -v "$interpreter" >/dev/null 2>&1; then
@@ -132,6 +136,9 @@ sys.exit(sys.implementation.name != "cpython" or bool(sysconfig.get_config_var("
 '; then
         echo "  [skip] $interpreter is not a GIL-enabled CPython."
     else
-        check_extension "$interpreter" "BlueEngine.abi3.so"
+        check_extension "$interpreter" "tre.abi3.so"
     fi
 done
+
+# Keep the manifest in sync when a developer rebuilds the bundled modules.
+(cd "$OUTPUT_DIR" && sha256sum tre.abi3.so "tre$suffix" > SHA256SUMS)
