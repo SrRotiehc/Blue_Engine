@@ -2,7 +2,7 @@
 
 # TheRottenEngine (TRE)
 
-**V0.20 · 宇宙ステーションのレベル7**
+*V0.20 · 宇宙ステーションのレベル7*
 
 A 3D engine for Python by SrRotiehc. Write game logic in Python and use a native C++17 module for graphics, input, model animation, physics and audio. TRE uses OpenGL 3.3 and SDL2 on Linux x86_64.
 
