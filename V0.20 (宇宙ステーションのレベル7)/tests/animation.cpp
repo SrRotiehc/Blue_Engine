@@ -1,4 +1,4 @@
-#include "../src/Animation.h"
+#include "../src/Skin.h"
 #include <cassert>
 #include <cmath>
 #include <stdexcept>
@@ -21,7 +21,24 @@ int main() {
     rig.joints={{1,m},{0,{}}};
     rig.weights={{2,0,.3f},{2,1,.1f},{1,0,1}};
     rig.parts.push_back({0,3,0,{}});
+    SkinBinding skin;
+    std::vector<SkinVertex> stream;
+    {
+        auto many=rig;
+        many.joints.resize(5);
+        for (unsigned i=2;i<5;++i) many.weights.push_back({2,i,.1f});
+        Player full(blue::MeshData(data),std::move(many));
+        assert(!skin.build(full,128,stream)); // More than four weights.
+        full.setNode("Arm",{7,0,0},{},{1,1,1});
+        close(full.vertices(true)[2][0],5); // All weights still contribute on CPU.
+    }
     Player a(std::move(data),std::move(rig));
+    assert(!skin.build(a,2,stream));  // Too few texture buffer slots.
+    assert(skin.build(a,3,stream));
+    close(stream[2].weights[0],.75);
+    close(stream[2].weights[1],.25);
+    close(stream[0].slots[0],2); // Rigid vertex.
+    close(stream[0].weights[0],1);
     a.setParent("Arm","Socket");
     close(a.nodePosition("Arm")[0],2);
     close(a.vertices(true)[2][0],2.75);
@@ -33,6 +50,19 @@ int main() {
     a.play("Turn",false,1,0,false);
     a.step(1);
     auto v=a.vertices(true);
+    auto box=skin.update(a);
+    for (std::size_t i=0;i<v.size();++i) {
+        Vec p{};
+        for (int j=0;j<4;++j) {
+            auto& slot=skin.palette.at(unsigned(stream[i].slots[j]));
+            auto q=slot.point.transform({float(i),0,0});
+            for (int k=0;k<3;++k) p[k]+=q[k]*stream[i].weights[j];
+        }
+        for (int k=0;k<3;++k) {
+            close(p[k],v[i][k]);
+            assert(std::abs(p[k]-box.center[k])<=box.size[k]/2);
+        }
+    }
     close(v[2][0],1.25);
     close(v[2][1],.75);
     close(v[1][0],1);

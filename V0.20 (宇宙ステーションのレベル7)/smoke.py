@@ -418,3 +418,4 @@ if "--events" in sys.argv:
     import runpy
     runpy.run_path(str(Path(__file__).parent/"tests"/"physics.py"),run_name="__main__")
     runpy.run_path(str(Path(__file__).parent/"tests"/"animation.py"),run_name="__main__")
+    runpy.run_path(str(Path(__file__).parent/"tests"/"rendering.py"),run_name="__main__")

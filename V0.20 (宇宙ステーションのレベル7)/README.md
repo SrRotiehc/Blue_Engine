@@ -111,7 +111,7 @@ cube.setVertices([(x*0.5, y, z*0.5) if y > 0 else (x, y, z) for x, y, z in point
 - `setMesh(vertices, triangles, uv=None)` replaces the topology of a single-part, single-material mesh without skin joints. UVs default to zero. For example, `cube.setMesh([(-1,0,0),(1,0,0),(0,1,0)], [(0,1,2)])` makes a triangle. `resetMesh()` restores the loaded geometry, normals and UVs.
 - Changes are per instance and in memory. Automatic collider dimensions and centers follow mesh edits. Explicit collider parameters stay fixed. Playback and hierarchy edits affect appearance and shadows. Move the physics body separately for locomotion.
 
-The importer reads node tracks and skin weights provided by Assimp. Use unique node names and bake constraints to transform keys when exporting. The player evaluates translation, quaternion rotation and scale. It uses linear blend skinning on the CPU and uploads a changed pose once for both raster passes. The first edit of a static model reads its buffers back from the GPU. Morph targets, automatic root motion, source-specific spline curves and saving edited models to disk are outside this build.
+The importer reads node tracks and skin weights provided by Assimp. Use unique node names and bake constraints to transform keys when exporting. The player evaluates translation, quaternion rotation and scale. It uses linear blend skinning in the vertex shader when supported and uploads each changed pose once for both raster passes. The first edit of a static model reads its buffers back from the GPU. Morph targets, automatic root motion, source-specific spline curves and saving edited models to disk are outside this build.
 
 ## 3D physics
 
@@ -206,6 +206,43 @@ finally:
 ```
 
 Submit all 3D objects before drawing the HUD. The first visible HUD draw or `flip()` completes the 3D passes. A fully transparent or offscreen HUD can be skipped without closing a batch. Calls to `render()` capture transforms and keep their assets alive for that view. Changing cameras or calling `renderScene()` explicitly ends the current batch. Use `renderScene()` before reading the OpenGL framebuffer. Shadows are shared within each batch. The HUD always uses its own unlit shader.
+
+### Skinning, instancing and HUD batching
+
+Run [rendering_demo.py](rendering_demo.py) beside the module and Scout.gltf. Press **1** for GPU skinning, **2** for 3D instancing and **3** for HUD batching. Each key switches one feature on or off. The window title shows the number of bytes uploaded for animation and the 3D and HUD draw counts for a recent frame.
+
+GPU skinning and instancing start enabled. The default HUD draws immediately so existing programs can read pixels right after drawing. Call `be.setHudBatching(True)` once after `start()` to batch normal HUD calls across a frame. To group just one list, call `be.renderHuds(items)` in immediate mode. The list is drawn before that call returns.
+
+```python
+# After be.start(), with the camera facing the origin.
+be.camera.pos(0, 0, 6)
+be.setHudBatching(True)
+cube = be.loadModel("cube")
+dot = be.loadHud("circle", size=(10, 10))
+positions = [(-1.5, 0, 0), (0, 0, 0), (1.5, 0, 0)]
+colors = [(255, 180, 65), (79, 215, 193), (100, 150, 255)]
+while be.running():
+    if be.keyPressed("escape"):
+        break
+    cube.renderInstances(positions, colors=colors)
+    for i, tint in enumerate(colors):
+        dot.render(pos=(20 + 16*i, 20), color=tint)
+    be.flip()
+    stats = be.renderStats()
+```
+
+- **Animation**. The CPU evaluates the hierarchy and sends the changed transforms to the vertex shader. The same pose drives positions and normals in both passes. Models with more than four influences on any vertex or a palette larger than the OpenGL texture buffer limit keep all their weights and use CPU deformation. `be.setGpuSkinning(False)` forces this path. An explicit `vertices(True)` query still computes posed geometry on the CPU.
+- **Models**. Consecutive opaque submissions can share a draw if they share one mesh, pose, texture and normal map, have a single material and compatible lighting flags. Each instance can have a different transform and tint. Transparent and multi-material submissions retain their usual draw order. `be.setInstancing(False)` turns off merging. With global lighting disabled, single `render()` calls remain immediate. Use `renderInstances()` to group copies in this mode.
+- **Copies**. Call `model.renderInstances(positions, rotations=None, scales=None, colors=None)` to reuse one loaded model, including an imported mesh, in its current pose. Pass absolute XYZ positions and optionally one XYZ rotation in degrees (0 to 360), positive XYZ scale or RGB triple (0 to 255) per position. Omitted values come from the model. Copies are visual only and leave its transform and physics body unchanged. Use separate models for independent animation clocks or colliders.
+- **HUD**. The batch keeps each item's position, rotation, pivot, shape, opacity and color in submission order. Shapes can share a draw. Images can share a draw when they use the same texture object. A texture change, a subsequent 3D draw, `renderScene()`, `flip()` or `be.setHudBatching(False)` flushes pending items. Use `renderScene()` before reading pixels in batched mode. Both 3D and HUD batches split after 4,096 items.
+
+Call `be.renderStats()` after `be.flip()` for the completed frame, or after `be.renderScene()` for work submitted so far. Counters reset for the next frame.
+
+| Counter | What it measures |
+| --- | --- |
+| `draws3D`, `instancedDraws`, `instances` | Total 3D draw calls, the subset using instancing, and the number of copies in that subset. Camera and light passes count separately. A cached light map needs no new draw. |
+| `hudDraws`, `hudItems` | HUD draw calls and the number of visible items submitted through them. |
+| `gpuPoses`, `cpuPoses`, `poseBytes` | Changed poses uploaded through each path and their combined position/normal or matrix payload in bytes. Excludes static geometry, binding weights, indices and instance streams. |
 
 ### Edit lighting.txt
 
@@ -507,6 +544,7 @@ python3.12 -I -S tests/formats.py
 python3.12 -I -S tests/primitives.py
 python3.12 -I -S tests/physics.py
 python3.12 -I -S tests/animation.py
+python3.12 -I -S tests/rendering.py
 python3.12 -I -S tests/audio.py
 ```
 
