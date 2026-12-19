@@ -81,6 +81,7 @@ public:
     bool automatic=true, manualStep=false, upload=true, topology=true;
     Player(MeshData&& mesh,Rig&& skeleton);
     const Rig& skeleton() const { return rig; }
+    const std::vector<Matrix>& transforms() { evaluate(); return world; }
     void add(const std::string&,const std::vector<Frame>&,const std::string& node);
     void play(const std::string&,bool loop,double rate,double blend,bool restart);
     void pause() { playing=false; }

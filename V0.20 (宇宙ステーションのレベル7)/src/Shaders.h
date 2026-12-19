@@ -5,15 +5,54 @@ const char* VERTEX_SHADER_SRC=R"GLSL(#version 330 core
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec2 aUV;
 layout(location=2) in vec3 aNormal;
+layout(location=3) in vec4 aJoints;
+layout(location=4) in vec4 aWeights;
+layout(location=5) in mat4 iClip;
+layout(location=9) in mat3x4 iModelRows;
+layout(location=12) in mat3 iNormal;
+layout(location=15) in vec3 iShade;
 uniform mat4 uMVP, uModel, uNormal, uLightView;
+uniform bool uInstanced, uSkinned;
+uniform samplerBuffer uPalette;
+uniform vec3 uShade;
 out vec2 vUV;
 out vec3 vP, vN, vLight;
+flat out vec3 vShade;
+
+vec3 transformRows(int row,vec4 v) {
+    return vec3(dot(texelFetch(uPalette,row),v),
+                dot(texelFetch(uPalette,row+1),v),
+                dot(texelFetch(uPalette,row+2),v));
+}
 void main(){
     vec4 p=vec4(aPos,1);
-    gl_Position=uMVP*p;
+    vec3 n=aNormal;
+    if (uSkinned) {
+        vec3 position=vec3(0);
+        n=vec3(0);
+        for (int j=0;j<4;++j) {
+            float weight=aWeights[j];
+            if (weight==0.0) break;
+            int row=6*int(aJoints[j]);
+            position+=weight*transformRows(row,p);
+            n+=weight*transformRows(row+3,vec4(aNormal,0));
+        }
+        p.xyz=position;
+        float len=length(n);
+        if (len>1e-12) n/=len;
+    }
+    if (uInstanced) {
+        gl_Position=iClip*p;
+        vP=transpose(iModelRows)*p;
+        vN=iNormal*n;
+        vShade=iShade;
+    } else {
+        gl_Position=uMVP*p;
+        vP=(uModel*p).xyz;
+        vN=mat3(uNormal)*n;
+        vShade=uShade;
+    }
     vUV=vec2(aUV.x,1.0-aUV.y);
-    vP=(uModel*p).xyz;
-    vN=mat3(uNormal)*aNormal;
     vLight=(uLightView*vec4(vP,1)).xyz;
 }
 )GLSL";
@@ -23,7 +62,8 @@ in vec2 vUV;
 in vec3 vP, vN, vLight;
 uniform sampler2D uTex, uNormals, uDepth, uFlux, uFacing;
 uniform int uUseTex, uUseNormal, uPass, uFilter;
-uniform vec3 uShade, uSun, uSky, uGround;
+flat in vec3 vShade;
+uniform vec3 uSun, uSky, uGround;
 uniform float uSurfaceAlpha, uRadius, uBias, uStrength, uIndirect, uBounce;
 uniform float uSpecular, uGloss, uExposure, uNormalStrength;
 uniform vec2 uAlphaRange;
@@ -111,7 +151,7 @@ void main(){
 #ifdef OPAQUE
     if (uPass==3) return;
 #endif
-    vec4 color=vec4(uShade,uSurfaceAlpha);
+    vec4 color=vec4(vShade,uSurfaceAlpha);
     if (uUseTex!=0) color*=texture(uTex,vUV);
 #ifndef OPAQUE
     if (uPass==3) {

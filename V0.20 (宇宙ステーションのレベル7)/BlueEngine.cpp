@@ -2,6 +2,7 @@
 #include "src/Primitives.h"
 #include "src/Physics.h"
 #include "src/Animation.h"
+#include "src/Skin.h"
 #include <unordered_set>
 #include "src/Audio.h"
 #include "src/Window.h"
@@ -42,6 +43,9 @@ namespace py = nanobind;
 using ActiveTextureFn=void (APIENTRY *)(GLenum);
 #define GL_FUNCTION_LIST(X) \
     X(ActiveTextureFn,ActiveTexture) \
+    X(PFNGLDRAWELEMENTSINSTANCEDPROC,DrawElementsInstanced) \
+    X(PFNGLVERTEXATTRIBDIVISORPROC,VertexAttribDivisor) \
+    X(PFNGLTEXBUFFERPROC,TexBuffer) \
     X(PFNGLGENFRAMEBUFFERSPROC,GenFramebuffers) \
     X(PFNGLDELETEFRAMEBUFFERSPROC,DeleteFramebuffers) \
     X(PFNGLBINDFRAMEBUFFERPROC,BindFramebuffer) \
@@ -107,7 +111,8 @@ std::uint64_t nextRevision=0;
 struct Mesh{
     std::uint64_t revision=0;
     phys::Bounds bounds;
-    GLuint vao=0, vbo=0, ebo=0, normals=0;
+    GLuint vao=0, vbo=0, ebo=0, normals=0, skinStream=0;
+    bool instanced=false;
     GLsizei indexCount=0;
     std::size_t vertexCount=0;
 };
@@ -139,7 +144,21 @@ struct MaterialSet {
     std::vector<GLuint> textures;
     ~MaterialSet();
 };
+struct GpuPose {
+    GLuint texture=0,buffer=0;
+    phys::Bounds bounds;
+    std::uint64_t revision=0;
+    ~GpuPose();
+};
+struct RenderStats {
+    std::uint64_t draws3D=0,instancedDraws=0,instances=0,hudDraws=0,hudItems=0;
+    std::uint64_t gpuPoses=0,cpuPoses=0,poseBytes=0;
+} stats,lastStats;
+bool gpuSkinning=true,instancing=true,hudBatching=false;
+std::size_t maxSkinSlots=0;
+GLuint modelStream=0,hudStream=0;
 struct Model_set : phys::Transform {
+    std::shared_ptr<GpuPose> skin;
     std::shared_ptr<Mesh> mesh;
     Color color{255,255,255};
     std::shared_ptr<MaterialSet> material=std::make_shared<MaterialSet>();
@@ -165,6 +184,10 @@ std::array<double,3> g_windowColor={0.0,0.0,0.0}; //background color (0-255), ch
 bool g_frameStarted=false;             //the screen was already cleared for the frame that is being drawn
 blue::Window win;
 #include "src/RenderTargets.h"
+GpuPose::~GpuPose() {
+    if (g_glAlive && texture) glDeleteTextures(1,&texture);
+    if (g_glAlive && buffer) gl.DeleteBuffers(1,&buffer);
+}
 MaterialSet::~MaterialSet() {
     if (g_glAlive && !textures.empty()) glDeleteTextures(GLsizei(textures.size()),textures.data());
 }
@@ -259,6 +282,7 @@ Mat4 g_proj; //perspective projection (rebuilt by applyProjection when the fov c
 //Copies a mesh to the GPU: VBO + EBO, and a VAO that describes how to read them. Needs the OpenGL context
 //vertexFloats = number of floats in vertexData (VERTEX_FLOATS per vertex), indexCount = number of indices (3 per triangle)
 void destroyMesh(Mesh& mesh){
+    if (mesh.skinStream) gl.DeleteBuffers(1,&mesh.skinStream);
     if (mesh.normals) gl.DeleteBuffers(1,&mesh.normals);
     if (mesh.ebo!=0) gl.DeleteBuffers(1,&mesh.ebo);
     if (mesh.vbo!=0) gl.DeleteBuffers(1,&mesh.vbo);
@@ -302,6 +326,7 @@ struct Pipeline{
     GLuint program=0;
     GLint uMVP=-1, uTex=-1, uUseTex=-1, uShade=-1, uSurfaceAlpha=-1, uAlphaRange=-1;
 
+    GLint uInstanced=-1,uSkinned=-1;
     GLint uPass,uLightView,uModel,uNormal,uUseNormal,uFilter,uSun,uSky,uGround,uSpecular,uGloss,uNormalStrength,uExposure,uBias,uRadius,uStrength,uIndirect,uBounce;
 
     static GLuint compile(GLenum type,const char* source){
@@ -361,6 +386,9 @@ struct Pipeline{
         gl.Uniform1i(gl.GetUniformLocation(program,"uDepth"),2);
         gl.Uniform1i(gl.GetUniformLocation(program,"uFlux"),3);
         gl.Uniform1i(gl.GetUniformLocation(program,"uFacing"),4);
+        gl.Uniform1i(gl.GetUniformLocation(program,"uPalette"),5);
+        uInstanced=gl.GetUniformLocation(program,"uInstanced");
+        uSkinned=gl.GetUniformLocation(program,"uSkinned");
         uPass=gl.GetUniformLocation(program,"uPass");
         uLightView=gl.GetUniformLocation(program,"uLightView");
         uModel=gl.GetUniformLocation(program,"uModel");
@@ -391,13 +419,37 @@ Pipeline g_pipeline,g_opaque;
 //the four shared corners in pixels before converting them to OpenGL coordinates.
 const char* HUD_VERTEX_SHADER_SRC=R"GLSL(#version 330 core
 layout(location=1) in vec2 aCorner; //corner of the image: (0,0) = top-left, (1,1) = bottom-right
+#ifdef BATCHED
+layout(location=2) in vec4 aRect;
+layout(location=3) in vec4 aRotationFlags;
+layout(location=4) in vec4 aColor;
+layout(location=5) in vec4 aCorners;
+layout(location=6) in vec2 aLast;
+flat out vec2 uSize;
+flat out int uShape, uUseAlpha;
+flat out vec3 uTint;
+flat out float uOpacity;
+flat out vec2 uCorners[3];
+#else
 uniform vec2 uCenter; //transformed center in window pixels, Y down
 uniform vec2 uSize;   //size in pixels
 uniform int uShape;
 uniform vec2 uRot;    //cosine and sine of the rotation (counterclockwise) around the center of the image
+#endif
 uniform vec2 uScreen; //size of the window in pixels
 out vec2 vUV;
 void main(){
+#ifdef BATCHED
+    vec2 uCenter=aRect.xy, uRot=aRotationFlags.xy;
+    uSize=aRect.zw;
+    uShape=int(aRotationFlags.z);
+    uUseAlpha=int(aRotationFlags.w);
+    uTint=aColor.xyz;
+    uOpacity=aColor.w;
+    uCorners[0]=aCorners.xy;
+    uCorners[1]=aCorners.zw;
+    uCorners[2]=aLast;
+#endif
     // Include a one-pixel fringe for antialiasing polygon and stroke boundaries.
     float pad=(uShape==1 || uShape==3 || uShape>=5) ? 1.0 : 0.0;
     vec2 local=(aCorner-0.5)*(uSize+2.0*pad);
@@ -411,12 +463,20 @@ void main(){
 const char* HUD_FRAGMENT_SHADER_SRC=R"GLSL(#version 330 core
 in vec2 vUV;
 uniform sampler2D uTex;
+#ifdef BATCHED
+flat in float uOpacity;
+flat in int uUseAlpha, uShape;
+flat in vec3 uTint;
+flat in vec2 uSize;
+flat in vec2 uCorners[3];
+#else
 uniform float uOpacity; //0..1, multiplies the alpha
 uniform int uUseAlpha;
 uniform int uShape; // blue::HudShape, 0 selects an image
 uniform vec3 uTint;
 uniform vec2 uSize;
 uniform vec2 uCorners[3]; // normalized within the polygon bounds
+#endif
 out vec4 FragColor;
 
 float cross2(vec2 a, vec2 b) {
@@ -463,8 +523,13 @@ struct HudPipeline{
     GLint uCenter=-1, uSize=-1, uRot=-1, uScreen=-1, uTex=-1, uOpacity=-1, uUseAlpha=-1, uShape=-1, uTint=-1;
     GLint uCorners[3]={-1,-1,-1};
 
-    void build(){
-        program=Pipeline::makeProgram(HUD_VERTEX_SHADER_SRC,HUD_FRAGMENT_SHADER_SRC);
+    void build(bool batch=false){
+        std::string vs=HUD_VERTEX_SHADER_SRC,fs=HUD_FRAGMENT_SHADER_SRC;
+        if (batch) {
+            vs.insert(vs.find('\n')+1,"#define BATCHED\n");
+            fs.insert(fs.find('\n')+1,"#define BATCHED\n");
+        }
+        program=Pipeline::makeProgram(vs.c_str(),fs.c_str());
         uCenter=gl.GetUniformLocation(program,"uCenter");
         uSize=gl.GetUniformLocation(program,"uSize");
         uRot=gl.GetUniformLocation(program,"uRot");
@@ -484,7 +549,7 @@ struct HudPipeline{
     void use(){ gl.UseProgram(program); }
     void destroy(){ if (program!=0 && g_context) gl.DeleteProgram(program); program=0; }
 };
-HudPipeline g_hudPipeline;
+HudPipeline g_hudPipeline,g_hudBatch;
 Mesh g_hudQuad; //the square that every HUD is drawn with: 4 vertices and 2 triangles, created once in start()
 
 // External images and embedded textures both arrive in top-down RGBA8.
@@ -733,15 +798,25 @@ void setupLighting(Pipeline& p) {
     gl.Uniform1i(p.uFilter,s.filter);
 }
 
+#include "src/Instances.h"
+
 // 0 unlit, 1 reflective shadow map, 2 forward lighting, 3 depth only.
-void drawSubmission(const Submission& item,int pass,Pipeline& p) {
+void drawSubmission(const Submission& item,int pass,Pipeline& p,GLsizei countInstances) {
     auto& m=item.model;
     bool lightPass=pass==1 || pass==3;
     gl.Uniform1i(p.uPass,pass);
-    gl.UniformMatrix4fv(p.uMVP,1,GL_FALSE,(lightPass?item.lightClip:item.cameraClip).data());
+    gl.Uniform1i(p.uSkinned,m.skin?1:0);
+    if (m.skin) {
+        gl.ActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_BUFFER,m.skin->texture);
+    }
+    gl.Uniform1i(p.uInstanced,countInstances?1:0);
+    if (!countInstances) gl.UniformMatrix4fv(p.uMVP,1,GL_FALSE,(lightPass?item.lightClip:item.cameraClip).data());
     if (pass==1 || pass==2) {
-        sendMatrix(p.uModel,item.transform);
-        sendMatrix(p.uNormal,item.normal);
+        if (!countInstances) {
+            sendMatrix(p.uModel,item.transform);
+            sendMatrix(p.uNormal,item.normal);
+        }
         gl.Uniform1f(p.uStrength,m.receiveShadow && lighting.shadows ? lighting.strength : 0.f);
     }
     gl.BindVertexArray(m.mesh->vao);
@@ -760,8 +835,13 @@ void drawSubmission(const Submission& item,int pass,Pipeline& p) {
             // A single material can cover a replacement topology. The mesh is
             // snapshotted with each submission, including its index count.
             GLsizei count=m.material->batches.size()==1 ? m.mesh->indexCount : GLsizei(b.count);
-            glDrawElements(GL_TRIANGLES,count,GL_UNSIGNED_INT,
-                           reinterpret_cast<const void*>(std::uintptr_t(b.first)*sizeof(std::uint32_t)));
+            const auto* start=reinterpret_cast<const void*>(std::uintptr_t(b.first)*sizeof(std::uint32_t));
+            ++stats.draws3D;
+            if (countInstances) {
+                ++stats.instancedDraws;
+                stats.instances+=countInstances;
+                gl.DrawElementsInstanced(GL_TRIANGLES,count,GL_UNSIGNED_INT,start,countInstances);
+            } else glDrawElements(GL_TRIANGLES,count,GL_UNSIGNED_INT,start);
         }
     };
     if (!m.transparent) ranges(-1.f,2.f);
@@ -774,6 +854,32 @@ void drawSubmission(const Submission& item,int pass,Pipeline& p) {
         ranges(0.01f,0.99f);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
+    }
+}
+
+void drawPass(Pipeline& p,int lightPass) {
+    const bool light=lightPass!=0;
+    auto selected=[&](const Submission& sub){ return light ? sub.caster : sub.visible; };
+    for (std::size_t i=0;i<scene.size();) {
+        const auto& first=scene[i++];
+        if (!selected(first)) continue;
+        const auto& m=first.model;
+        bool canBatch=instancing && !m.transparent && m.material->batches.size()==1;
+        instanceData.clear();
+        if (canBatch) {
+            while (i<scene.size() && instanceData.size()<batchLimit) {
+                const auto& next=scene[i];
+                if (selected(next)) {
+                    if (!compatible(m,next.model,light)) break;
+                    if (instanceData.empty()) queueInstance(first,light);
+                    queueInstance(next,light);
+                }
+                ++i;
+            }
+        }
+        if (!instanceData.empty()) uploadInstances(*m.mesh);
+        drawSubmission(first,light?lightPass:(lighting.enabled && m.lit?2:0),p,
+                       GLsizei(instanceData.size()));
     }
 }
 
@@ -796,7 +902,7 @@ void flushScene() {
             lightTarget.bind();
             glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
             glClear(GL_DEPTH_BUFFER_BIT);
-            for (auto& item:scene) if (item.caster) drawSubmission(item,depthOnly?3:1,p);
+            drawPass(p,depthOnly?3:1);
             bindScene();
             glPolygonMode(GL_FRONT_AND_BACK,g_wireframe?GL_LINE:GL_FILL);
             shadows.last.swap(shadows.current);
@@ -807,15 +913,16 @@ void flushScene() {
         bindTexture(3,lightTarget.color);
         bindTexture(4,lightTarget.facing);
     }
-    for (auto& item:scene) if (item.visible)
-        drawSubmission(item,lighting.enabled && item.model.lit ? 2 : 0,p);
+    drawPass(p,0);
     gl.BindVertexArray(0);
     gl.ActiveTexture(GL_TEXTURE0);
     scene.clear();
     shadows.current.clear();
 }
 
-void drawModel(Model_set& m) {
+void flushHud();
+void drawModel(Model_set& m,bool defer=false) {
+    flushHud();
     beginFrame();
     if (!m.mesh || (m.blank && m.transparent)) return;
     if (g_camera.dirty) applyProjection();
@@ -838,17 +945,18 @@ void drawModel(Model_set& m) {
     Mat4 model=matTranslate(m.pos[0]-c.pos[0],m.pos[1]-c.pos[1],m.pos[2]-c.pos[2])
               *rotation*matScale(m.scale[0],m.scale[1],m.scale[2]);
     ClipMatrix cameraClip{},lightClip{};
-    bool visible=inVolume(view.vp*model,m.mesh->bounds,cameraClip);
-    bool caster=lighting.needsMap() && m.castShadow && inVolume(view.lightVP*model,m.mesh->bounds,lightClip);
+    const auto& bounds=m.skin?m.skin->bounds:m.mesh->bounds;
+    bool visible=inVolume(view.vp*model,bounds,cameraClip);
+    bool caster=lighting.needsMap() && m.castShadow && inVolume(view.lightVP*model,bounds,lightClip);
     if (!visible && !caster) return;
     std::array<float,3> shade={g_shade[0],g_shade[1],g_shade[2]};
     Mat4 normal;
     if (lighting.enabled) normal=rotation*matScale(1./m.scale[0],1./m.scale[1],1./m.scale[2]);
     scene.push_back({m,shade,model,normal,cameraClip,lightClip,visible,caster});
-    if (caster) shadows.current.push_back({m.mesh->revision,m.material->revision,m,m.color,shade,m.transparent});
+    if (caster) shadows.current.push_back({m.skin?m.skin->revision:m.mesh->revision,m.material->revision,m,m.color,shade,m.transparent});
     view.lit|=visible && lighting.enabled && m.lit;
     view.opaque&=!m.transparent;
-    if (!lighting.enabled) flushScene();
+    if (!lighting.enabled && !defer) flushScene();
 }
 
 //---------------- HUD: 2D images over the screen ----------------
@@ -864,7 +972,52 @@ struct Hud_set : blue::HudGeometry {
 
 //Draws the HUD over what is already on the screen, with one draw call. It is drawn in the order of the render() calls:
 //what is rendered later is on top, so render the HUD after the 3D models of the frame
-void drawHud(Hud_set& h){
+struct HudInstance {
+    float rect[4],rotationFlags[4],color[4],corners[6];
+};
+std::vector<HudInstance> hudItems;
+GLuint hudTexture=0;
+
+void beginHudDraw(GLuint texture) {
+    glDisable(GL_DEPTH_TEST);
+    glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    gl.ActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D,texture);
+    gl.BindVertexArray(g_hudQuad.vao);
+}
+void endHudDraw() {
+    gl.BindVertexArray(0);
+    glDisable(GL_BLEND);
+    glPolygonMode(GL_FRONT_AND_BACK,g_wireframe?GL_LINE:GL_FILL);
+    glEnable(GL_DEPTH_TEST);
+    ++stats.hudDraws;
+}
+void flushHud() {
+    if (hudItems.empty()) return;
+    g_hudBatch.use();
+    gl.Uniform2f(g_hudBatch.uScreen,float(w_x),float(w_y));
+    beginHudDraw(hudTexture);
+    gl.BindBuffer(GL_ARRAY_BUFFER,hudStream);
+    gl.BufferData(GL_ARRAY_BUFFER,GLsizeiptr(hudItems.size()*sizeof(HudInstance)),
+                  hudItems.data(),GL_STREAM_DRAW);
+    if (!g_hudQuad.instanced) {
+        attribute(2,4,sizeof(HudInstance),offsetof(HudInstance,rect));
+        attribute(3,4,sizeof(HudInstance),offsetof(HudInstance,rotationFlags));
+        attribute(4,4,sizeof(HudInstance),offsetof(HudInstance,color));
+        attribute(5,4,sizeof(HudInstance),offsetof(HudInstance,corners));
+        attribute(6,2,sizeof(HudInstance),offsetof(HudInstance,corners)+4*sizeof(float));
+        g_hudQuad.instanced=true;
+    }
+    gl.BindBuffer(GL_ARRAY_BUFFER,0);
+    gl.DrawElementsInstanced(GL_TRIANGLES,g_hudQuad.indexCount,GL_UNSIGNED_INT,nullptr,
+                             GLsizei(hudItems.size()));
+    stats.hudItems+=hudItems.size();
+    hudItems.clear();
+    endHudDraw();
+}
+void drawHud(const Hud_set& h,bool forceBatch=false){
     if (!g_glAlive) return;
     beginFrame();
     if ((h.texture==0 && h.shape==blue::HudShape::Image) || g_hudQuad.vao==0) return; //unloaded
@@ -878,7 +1031,18 @@ void drawHud(Hud_set& h){
     double dy=std::abs(t.sine)*(.5*w+1)+std::abs(t.cosine)*(.5*hgt+1);
     if (t.center[0]+dx<0 || t.center[0]-dx>w_x ||
         t.center[1]+dy<0 || t.center[1]-dy>w_y) return;
-    flushScene();
+    if (hudItems.empty()) flushScene();
+    if (hudBatching || forceBatch) {
+        if (hudTexture!=h.texture || hudItems.size()>=batchLimit) flushHud();
+        hudTexture=h.texture;
+        HudInstance item{{float(t.center[0]),float(t.center[1]),float(w),float(hgt)},
+                         {float(t.cosine),float(t.sine),float(static_cast<int>(h.shape)),float(h.transparent)},
+                         {float(h.color[0]/255),float(h.color[1]/255),float(h.color[2]/255),h.opacity},{}};
+        if (h.shape==blue::HudShape::Polygon) for (int i=0;i<3;++i)
+            for (int j=0;j<2;++j) item.corners[2*i+j]=float(h.corners[i][j]);
+        hudItems.push_back(item);
+        return;
+    }
     g_hudPipeline.use();
     gl.Uniform2f(g_hudPipeline.uCenter,(float)t.center[0],(float)t.center[1]);
     gl.Uniform2f(g_hudPipeline.uSize,(float)w,(float)hgt);
@@ -893,21 +1057,10 @@ void drawHud(Hud_set& h){
     }
     gl.Uniform3f(g_hudPipeline.uTint, float(h.color[0]/255), float(h.color[1]/255), float(h.color[2]/255));
 
-    //A HUD is always on top of the 3D scene, filled (even with setWireframe) and blended with what is behind it
-    glDisable(GL_DEPTH_TEST);
-    glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-
-    glBindTexture(GL_TEXTURE_2D,h.texture);
-    gl.BindVertexArray(g_hudQuad.vao);
-    glDrawElements(GL_TRIANGLES,g_hudQuad.indexCount,GL_UNSIGNED_INT,(const void*)0);
-    gl.BindVertexArray(0);
-
-    //Puts the state back so the 3D models that come next are not affected
-    glDisable(GL_BLEND);
-    glPolygonMode(GL_FRONT_AND_BACK,g_wireframe?GL_LINE:GL_FILL);
-    glEnable(GL_DEPTH_TEST);
+    beginHudDraw(h.texture);
+    glDrawElements(GL_TRIANGLES,g_hudQuad.indexCount,GL_UNSIGNED_INT,nullptr);
+    ++stats.hudItems;
+    endHudDraw();
 }
 
 //Positive = multiplies, negative = divides (-2 means half the size), 0 = keeps the original size
@@ -968,14 +1121,80 @@ public:
         return phys::Bounds::fromVertices(v.data(),v.size()/VERTEX_FLOATS,VERTEX_FLOATS);
     }
     void meshEdited() {
+        binding.reset();
+        cpuOnly=false;
         if (!body || (!autoSize && !autoCenter)) return;
         auto box=bounds();
         if (autoSize) body->local.size=box.size;
         if (autoCenter) body->local.center=box.center;
     }
+    std::unique_ptr<anim::SkinBinding> binding;
+    bool cpuOnly=false;
+
+    bool uploadSkin() {
+        if (!gpuSkinning || cpuOnly) return false;
+        if (!binding) {
+            auto layout=std::make_unique<anim::SkinBinding>();
+            std::vector<anim::SkinVertex> vertices;
+            if (!layout->build(*player,maxSkinSlots,vertices)) {
+                cpuOnly=true;
+                return false;
+            }
+            // Never attach per-instance joint weights to a shared primitive.
+            auto base=uploadModelMesh(player->source(),"bind mesh");
+            gl.BindVertexArray(base->vao);
+            gl.GenBuffers(1,&base->skinStream);
+            gl.BindBuffer(GL_ARRAY_BUFFER,base->skinStream);
+            gl.BufferData(GL_ARRAY_BUFFER,GLsizeiptr(vertices.size()*sizeof(vertices[0])),
+                          vertices.data(),GL_STATIC_DRAW);
+            for (GLuint j=0;j<2;++j) {
+                gl.EnableVertexAttribArray(3+j);
+                gl.VertexAttribPointer(3+j,4,GL_FLOAT,GL_FALSE,sizeof(anim::SkinVertex),
+                    reinterpret_cast<const void*>(j*offsetof(anim::SkinVertex,weights)));
+            }
+            gl.BindVertexArray(0);
+            gl.BindBuffer(GL_ARRAY_BUFFER,0);
+            if (glGetError()!=GL_NO_ERROR) throw std::runtime_error("Could not bind skin attributes");
+            data.mesh=std::move(base);
+            binding=std::move(layout);
+        }
+        // Snapshot a different palette if render() already queued an earlier
+        // pose of this model. The immutable bind mesh is shared by both.
+        if (!data.skin || !data.skin.unique()) data.skin=std::make_shared<GpuPose>();
+        auto& pose=*data.skin;
+        pose.bounds=binding->update(*player);
+        pose.revision=++nextRevision;
+        bool first=!pose.buffer;
+        if (first) gl.GenBuffers(1,&pose.buffer);
+        gl.BindBuffer(GL_TEXTURE_BUFFER,pose.buffer);
+        auto bytes=binding->palette.size()*sizeof(anim::SkinMatrix);
+        gl.BufferData(GL_TEXTURE_BUFFER,GLsizeiptr(bytes),binding->palette.data(),GL_STREAM_DRAW);
+        gl.BindBuffer(GL_TEXTURE_BUFFER,0);
+        if (first) {
+            glGenTextures(1,&pose.texture);
+            gl.ActiveTexture(GL_TEXTURE5);
+            glBindTexture(GL_TEXTURE_BUFFER,pose.texture);
+            gl.TexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,pose.buffer);
+            glBindTexture(GL_TEXTURE_BUFFER,0);
+            gl.ActiveTexture(GL_TEXTURE0);
+        }
+        if (glGetError()!=GL_NO_ERROR) throw std::runtime_error("Could not upload skin palette");
+        ++stats.gpuPoses;
+        stats.poseBytes+=bytes;
+        player->topology=player->upload=false;
+        return true;
+    }
     void syncPose() {
         if (!player || !player->upload) return;
+        if (uploadSkin()) return;
+        if (data.skin) {
+            data.skin.reset();
+            binding.reset();
+            player->topology=true;
+        }
         const auto& pose=player->result();
+        ++stats.cpuPoses;
+        stats.poseBytes+=pose.vertices.size()*sizeof(float)+pose.normals.size()*sizeof(anim::Vec);
         auto& mesh=data.mesh;
         if (player->topology || !mesh.unique()) {
             // Never change the primitive cache or a pose already queued for drawing.
@@ -1044,6 +1263,8 @@ public:
         removePhysics();
         if (player) playingClips.erase(player.get());
         player.reset();
+        binding.reset();
+        data.skin.reset();
         rig.reset();
         data.material.reset();
         data.mesh.reset();
@@ -1066,7 +1287,10 @@ public:
 
     //Frees the image from the GPU (only possible while the OpenGL context exists). After this the HUD is not drawn anymore
     void unload(){
-        if (g_glAlive && data.texture!=0) glDeleteTextures(1,&data.texture);
+        if (g_glAlive && data.texture!=0) {
+            if (data.texture==hudTexture) flushHud();
+            glDeleteTextures(1,&data.texture);
+        }
         data.texture=0;
         data.shape=blue::HudShape::Image;
     }
@@ -1148,6 +1372,7 @@ void destroyWindow(){
 
 //Reads the real size of the window (it changes when the player resizes it or goes fullscreen) and adapts the drawing to it
 void updateWindowSize(){
+    flushHud();
     int w=0,h=0;
     SDL_GL_GetDrawableSize(g_window,&w,&h);
     if (sceneTarget.fbo) { w=sceneTarget.width; h=sceneTarget.height; }
@@ -1228,10 +1453,16 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
         g_pipeline.build();
         g_opaque.build(true);
         g_hudPipeline.build();
+        g_hudBatch.build(true);
         makeHudQuad();
+        GLint texels=0;
+        glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE,&texels);
+        maxSkinSlots=std::size_t(std::max(texels,0))/6;
+        gl.GenBuffers(1,&modelStream);
+        gl.GenBuffers(1,&hudStream);
     }catch(...){
         destroyMesh(g_hudQuad);
-        g_hudPipeline.destroy();
+        g_hudPipeline.destroy(); g_hudBatch.destroy();
         g_pipeline.destroy(); g_opaque.destroy();
         destroyWindow();
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -1248,6 +1479,14 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
 void engineQuit(){
     blue::audio::shutdown();
     scene.clear();
+    hudItems.clear();
+    instanceData.clear();
+    stats=lastStats={};
+    gpuSkinning=instancing=true;
+    hudBatching=false;
+    if (modelStream) gl.DeleteBuffers(1,&modelStream);
+    if (hudStream) gl.DeleteBuffers(1,&hudStream);
+    modelStream=hudStream=0;
     view={};
     shadows={};
     sceneTarget.destroy();
@@ -1263,7 +1502,7 @@ void engineQuit(){
     g_huds.clear();
     g_hudsPruneAt=64;
     if (g_glAlive) destroyMesh(g_hudQuad); else g_hudQuad=Mesh();
-    g_hudPipeline.destroy();
+    g_hudPipeline.destroy(); g_hudBatch.destroy();
     g_pipeline.destroy(); g_opaque.destroy();
     g_glAlive=false;
     g_frameStarted=false;
@@ -1437,6 +1676,9 @@ void engineFlip(){
     requireGL();
     beginFrame(); //a frame where nothing was drawn still shows the window color
     flushScene();
+    flushHud();
+    lastStats=stats;
+    stats={};
     presentScene();
     glFlush();
     SDL_GL_SwapWindow(g_window);
@@ -1720,7 +1962,36 @@ NB_MODULE(BlueEngine,m){
         config.enabled=on;
         configureLighting(config);
     },py::arg("on"));
-    m.def("renderScene",[](){ requireGL(); flushScene(); });
+    m.def("renderScene",[](){ requireGL(); flushScene(); flushHud(); });
+    m.def("setInstancing",[](bool on){
+        requireGL();
+        if (on!=instancing) { flushScene(); instancing=on; }
+    },py::arg("on"));
+    m.def("setGpuSkinning",[](bool on){
+        requireGL();
+        if (gpuSkinning==on) return;
+        gpuSkinning=on;
+        for (const auto& weak:g_models) if (auto m=weak.lock())
+            if (m->player && !m->player->topology) m->player->upload=true;
+    },py::arg("on"));
+    m.def("setHudBatching",[](bool on){
+        requireGL();
+        if (!on) flushHud();
+        hudBatching=on;
+    },py::arg("on"));
+    m.def("renderStats",[](){
+        const auto& s=g_frameStarted?stats:lastStats;
+        py::dict d;
+        d["draws3D"]=s.draws3D;
+        d["instancedDraws"]=s.instancedDraws;
+        d["instances"]=s.instances;
+        d["hudDraws"]=s.hudDraws;
+        d["hudItems"]=s.hudItems;
+        d["gpuPoses"]=s.gpuPoses;
+        d["cpuPoses"]=s.cpuPoses;
+        d["poseBytes"]=s.poseBytes;
+        return d;
+    });
     m.def("windowMode",[](){ requireGL(); return win.mode; });
     m.def("windowMode",[](const std::string& mode, int width, int height, int refresh){
         requireGL();
@@ -2017,6 +2288,38 @@ NB_MODULE(BlueEngine,m){
             m.meshEdited();
         },py::arg("vertices"),py::arg("triangles"),py::arg("uv")=py::none())
         .def("resetMesh",[](Model& m){ m.animation().resetMesh(); m.meshEdited(); })
+        .def("renderInstances",[](Model& m,const std::vector<phys::Vec>& positions,
+                const std::optional<std::vector<phys::Vec>>& rotations,
+                const std::optional<std::vector<phys::Vec>>& scales,
+                const std::optional<std::vector<Color>>& colors){
+            requireGL();
+            if ((rotations && rotations->size()!=positions.size()) ||
+                (scales && scales->size()!=positions.size()) ||
+                (colors && colors->size()!=positions.size()))
+                throw py::value_error("Provide one rotation, scale or color per position");
+            if (positions.empty()) return;
+            // Validate every instance before the first one is submitted.
+            for (std::size_t i=0;i<positions.size();++i) {
+                for (auto v:positions[i]) if (!std::isfinite(v))
+                    throw py::value_error("Non-finite instance position");
+                if (colors) checkColor((*colors)[i]);
+                if (rotations) for (auto v:(*rotations)[i]) checkAngle(v,"rotation");
+                if (scales) for (auto v:(*scales)[i]) if (!(v>0 && std::isfinite(float(v)) && float(v)>0))
+                    throw py::value_error("Expected positive instance scales");
+            }
+            if (!m.data.mesh) throw std::runtime_error("Model was unloaded");
+            m.syncPose();
+            auto copy=m.data;
+            for (std::size_t i=0;i<positions.size();++i) {
+                copy.pos=positions[i];
+                if (colors) copy.color=(*colors)[i];
+                if (rotations) for (int k=0;k<3;++k) copy.rot[k]=float((*rotations)[i][k]);
+                if (scales) for (int k=0;k<3;++k) copy.scale[k]=float((*scales)[i][k]);
+                drawModel(copy,true);
+            }
+            if (!lighting.enabled) flushScene();
+        },py::arg("positions"),py::arg("rotations")=py::none(),
+           py::arg("scales")=py::none(),py::arg("colors")=py::none())
         .def("render",&Model::render)
         .def("unload",&Model::unload);
 
@@ -2092,6 +2395,12 @@ NB_MODULE(BlueEngine,m){
              py::arg("points")=py::none(),py::arg("thickness")=py::none(),py::arg("pivot")=py::none())
         .def("unload",&Hud::unload);
 
+    m.def("renderHuds",[](const std::vector<std::shared_ptr<Hud>>& items) {
+        requireGL();
+        for (auto& h:items) if (!h) throw py::type_error("Expected HUD objects");
+        for (auto& h:items) drawHud(h->data,true);
+        if (!hudBatching) flushHud();
+    },py::arg("items"));
     m.def("loadHud",&engineLoadHud,
           py::arg("image"),
           py::arg("pos")=py::none(),
