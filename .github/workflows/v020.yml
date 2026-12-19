@@ -19,6 +19,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Verify packaged Linux modules
+        run: |
+          cd Compilations
+          sha256sum -c SHA256SUMS
+          for f in tre.abi3.so tre.cpython-311-x86_64-linux-gnu.so; do
+            test "$(nm -D --defined-only "$f" | awk '/ PyInit_/ {print $3}')" = PyInit_tre
+          done
       - uses: actions/setup-python@v6
         with:
           python-version: |

@@ -2,6 +2,8 @@
 
 The native Python module is now `tre`. Use `import tre` for calls like `tre.start()`, or `import tre as be` to keep existing `be.*` calls. Both imports share the same engine, camera and window. V0.15 and earlier use `BlueEngine`.
 
+[Changes since V0.15](CHANGES.md) · [Native modules](Compilations/) · [Build from source](#build)
+
 ## Run a game
 
 Use Linux x86_64, standard CPython with the GIL, SDL2 2.0.16 or newer, OpenGL 3.3 or newer and zlib. Copy the matching module beside the game script. Keep its filename. Both builds include the default TRE window icon. Set a custom icon with `be.windowIcon("icon.png")` after startup.
@@ -332,7 +334,7 @@ finally:
 | `borderless` | Undecorated regular window sized to the monitor bounds. Panels and placement follow desktop policy. |
 | `exclusive` | Requests an SDL fullscreen display mode. Omit both dimensions for the desktop resolution, or supply a supported width and height and optionally `refresh=144` in Hz. |
 
-Call `windowMode()` to read the selected mode. `monitorCount()` returns the number of displays. Indices start at zero. `displayModes()` lists (width, height, Hz) tuples for the current display, or pass a monitor index. A refresh of zero uses the default. For example, use `be.windowMode("exclusive", 1920, 1080, 144)` only when listed. Unsupported combinations raise ValueError. Startup defaults remain 1600 by 800, "TheRottenEngine", fixed, bordered, monitor 0.
+Call `windowMode()` to read the selected mode. `monitorCount()` returns the number of displays. Indices start at zero. `displayModes()` lists (width, height, Hz) tuples for the current display, or pass a monitor index. A refresh of zero uses the default. For example, use `be.windowMode("exclusive", 1920, 1080, 144)` only when listed. Unsupported combinations raise ValueError. By default the window is 1600 by 800, fixed and bordered on monitor 0, with the title "TheRottenEngine".
 
 | Call | Effect |
 | --- | --- |
@@ -432,7 +434,7 @@ The `triangle` and `ellipse` HUD presets have been removed. Use `polygon` with e
 
 Each HUD has a rotation in degrees. Positive angles turn counterclockwise. `rotation=` and `.rotation(degrees)` set an angle from 0 to 360. `.rotate(degrees)` adds a signed turn, so it accepts negative values and multiple revolutions. `.rotation()` reads the current angle, with 360 wrapped to 0.
 
-Use `square` for a rectangle by choosing unequal dimensions. For a diamond, rotate an equal-sided square by 45 degrees. The old names `rectangle`, `rect` and `diamond` no longer select HUD shapes.
+Use `square` for a rectangle by choosing unequal dimensions. For a diamond, rotate an equal-sided square by 45 degrees.
 
 ```python
 # Create once after be.start()

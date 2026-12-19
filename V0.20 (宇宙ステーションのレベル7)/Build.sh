@@ -139,3 +139,6 @@ sys.exit(sys.implementation.name != "cpython" or bool(sysconfig.get_config_var("
         check_extension "$interpreter" "tre.abi3.so"
     fi
 done
+
+# Keep the manifest in sync when a developer rebuilds the bundled modules.
+(cd "$OUTPUT_DIR" && sha256sum tre.abi3.so "tre$suffix" > SHA256SUMS)
