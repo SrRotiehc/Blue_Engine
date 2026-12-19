@@ -10,6 +10,7 @@
 #include "src/Lighting.h"
 #include "src/Gpu.h"
 #include <bitset>
+#include <limits>
 #include <cctype>
 #include <unordered_map>
 #include <cstdint>
@@ -137,6 +138,23 @@ Color checkColor(const Color& rgb) {
         if (!(component >= 0 && component <= 255))
             throw py::value_error("Color components must be between 0 and 255");
     return rgb;
+}
+
+template<std::size_t N>
+std::array<double,N> finiteValues(std::array<double,N> v) {
+    for (double value:v) if (!std::isfinite(value))
+        throw py::value_error("Expected finite coordinates");
+    return v;
+}
+blue::Pixel hudPixels(blue::Pixel p,bool size=false) {
+    for (double v:p)
+        if (!std::isfinite(v) || std::abs(v)>std::numeric_limits<float>::max() || (size && v<0))
+            throw py::value_error(size ? "Invalid HUD size" : "Invalid HUD position");
+    return p;
+}
+float hudOpacity(double value) {
+    if (!std::isfinite(value)) throw py::value_error("HUD opacity must be finite");
+    return float(std::clamp(value,0.,1.));
 }
 
 struct MaterialSet {
@@ -967,9 +985,10 @@ void flushScene() {
 
 void flushHud();
 void drawModel(Model_set& m,const anim::SkinBinding* layout,bool defer=false) {
+    if (!g_glAlive || !m.mesh) return;
     flushHud();
     beginFrame();
-    if (!m.mesh || (m.blank && m.transparent)) return;
+    if (m.blank && m.transparent) return;
     if (g_camera.dirty) applyProjection();
     const auto& c=view.camera;
     if (view.active && (c.pos!=g_camera.pos || c.yaw!=g_camera.yaw || c.pitch!=g_camera.pitch ||
@@ -1068,8 +1087,8 @@ void flushHud() {
 }
 void drawHud(const Hud_set& h,bool forceBatch=false){
     if (!g_glAlive) return;
-    beginFrame();
     if ((h.texture==0 && h.shape==blue::HudShape::Image) || g_hudQuad.vao==0) return; //unloaded
+    beginFrame();
     double w=h.size[0], hgt=h.size[1];
     if (w<=0.0 || hgt<=0.0 || h.opacity<=0.0f) return; //nothing to see
 
@@ -1113,9 +1132,14 @@ void drawHud(const Hud_set& h,bool forceBatch=false){
 }
 
 //Positive = multiplies, negative = divides (-2 means half the size), 0 = keeps the original size
+bool validScale(float s) {
+    return s>0 && std::isfinite(s) && std::isfinite(1.f/s);
+}
 float scaleFactor(float s){
     if (s==0.0f) return 1.0f;
-    return s>0.0f?s:1.0f/(-s);
+    const float result=s>0 ? s : 1.f/(-s);
+    if (!validScale(result)) throw py::value_error("Invalid model scale");
+    return result;
 }
 
 //A model that python holds. Its texture is freed when python releases it or when the engine quits
@@ -1355,7 +1379,7 @@ void forgetReleasedHuds(){ forgetReleased(g_huds,g_hudsPruneAt); }
 void setScaleFrom(Model_set& d,const py::object& o){
     if (py::isinstance<py::sequence>(o)){
         auto v=py::cast<std::array<float,3>>(o);
-        for (int i=0; i<3; i++) d.scale[i]=scaleFactor(v[i]);
+        d.scale={scaleFactor(v[0]),scaleFactor(v[1]),scaleFactor(v[2])};
     }else{
         float s=scaleFactor(py::cast<float>(o));
         d.scale[0]=s; d.scale[1]=s; d.scale[2]=s;
@@ -1400,9 +1424,11 @@ void limitFrameRate(){
     using clock=std::chrono::steady_clock;
     g_nextFrame+=std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0/g_targetFps));
     if (g_nextFrame<=clock::now()){ g_nextFrame=clock::now(); return; } //already late: do not try to catch up
-    py::gil_scoped_release release; //other python threads can work while this one waits
-    std::this_thread::sleep_until(g_nextFrame-std::chrono::microseconds(500));
-    while (clock::now()<g_nextFrame){} //the last half millisecond is waited in a loop, because sleeping is not that precise
+    // setFPS can change the next deadline from another Python thread.
+    const auto deadline=g_nextFrame;
+    py::gil_scoped_release release;
+    std::this_thread::sleep_until(deadline-std::chrono::microseconds(500));
+    while (clock::now()<deadline){} //the last half millisecond is waited in a loop, because sleeping is not that precise
 }
 
 //Closes the OpenGL context and the window
@@ -1708,7 +1734,7 @@ bool engineMouseCaptured(){ requireGL(); return SDL_GetRelativeMouseMode()==SDL_
 //Sets the color of the window background (0-255 each). The screen is cleared automatically with it at the start of every frame.
 //It can be called before start(); inside a frame it is used from the next frame
 void engineWindowColor(std::array<double,3> color){
-    g_windowColor=color;
+    g_windowColor=finiteValues(color);
 }
 
 //Shows what was drawn
@@ -1738,6 +1764,9 @@ void engineSetFPS(const py::object& fps){
         double value=py::cast<double>(fps);
         if (!std::isfinite(value) || value<0.0)
             throw py::value_error("setFPS needs a number >= 0 (0 = no limit)");
+        using Clock=std::chrono::steady_clock;
+        if (value>0 && 1.0/value>=std::chrono::duration<double>(Clock::duration::max()/2).count())
+            throw py::value_error("Frame interval exceeds the clock range");
         g_targetFps=value;
     }
     applyFrameSettings();
@@ -1807,7 +1836,10 @@ std::shared_ptr<Model> engineLoadModel(const std::string& obj,const std::string&
                                        const std::string& normalMap,bool lit,bool castShadow,bool receiveShadow){
     requireGL();
     auto md=std::make_shared<Model>();
-    for (int i=0; i<3; i++) md->data.pos[i]=pos[i];
+    if (obj.find('\0')!=std::string::npos || texture.find('\0')!=std::string::npos ||
+        normalMap.find('\0')!=std::string::npos)
+        throw py::value_error("Model and texture paths cannot contain null characters");
+    md->data.pos=finiteValues(pos);
     setModelRotation(md->data,rotation[0],rotation[1],rotation[2]); //0 to 360 each, otherwise ValueError
     setScaleFrom(md->data,scale);
     md->data.transparent=transparent;
@@ -1867,17 +1899,13 @@ void updateHudBounds(Hud_set& d, const std::optional<blue::Pixel>& pos,
         d.imgW = static_cast<int>(std::ceil(d.size[0]));
         d.imgH = static_cast<int>(std::ceil(d.size[1]));
     }
-    if (size) {
-        for (auto n : *size)
-            if (!(n >= 0 && std::isfinite(n))) throw py::value_error("HUD dimensions must be finite and nonnegative");
-        d.size = *size;
-    }
+    if (size) d.size=hudPixels(*size,true);
     if (thickness) {
         d.setThickness(*thickness);
         if (initial) d.imgH = static_cast<int>(std::ceil(*thickness));
     }
     if (initial && !points) d.pos = {0,0};
-    if (pos) d.pos = *pos;
+    if (pos) d.pos = hudPixels(*pos);
     if (rotation || pivot) setHudRotation(d, rotation.value_or(d.rot), pivot);
 }
 
@@ -1903,7 +1931,7 @@ std::shared_ptr<Hud> engineLoadHud(const std::string& image, const std::optional
     }
     d.size = {double(d.imgW), double(d.imgH)};
     updateHudBounds(d, pos, size, rotation, points, thickness, pivot, true);
-    d.opacity = float(std::min(1.0,std::max(0.0,opacity)));
+    d.opacity = hudOpacity(opacity);
     d.transparent = transparent;
 
     forgetReleasedHuds();
@@ -1943,7 +1971,7 @@ NB_MODULE(BlueEngine,m){
        py::arg("bordered")=true,py::arg("refresh")=0);
     m.def("quit", []() { frame.stopped = true; engineQuit(); });
     m.def("stop", []() { frame.stopped = true; });
-    m.def("running", []() { return !frame.stopped; });
+    m.def("running", []() { return g_glAlive && !frame.stopped; });
     m.def("flip", []() {
         engineFlip();
         updateFrame(false);
@@ -2135,7 +2163,7 @@ NB_MODULE(BlueEngine,m){
     m.def("_versions",&engineVersions); //raw data for ver()
 
     //Render settings
-    m.def("setShade",[](std::array<double,3> c){ for (int i=0; i<3; i++) g_shade[i]=(float)(c[i]*mul_color); },py::arg("color"));
+    m.def("setShade",[](std::array<double,3> c){ finiteValues(c); for (int i=0; i<3; i++) g_shade[i]=(float)(c[i]*mul_color); },py::arg("color"));
     m.def("setWireframe",[](bool on){ g_wireframe=on; },py::arg("on"));
 
     m.def("keyDown", [](const std::string& key) { return engineKeyHeld(keyCode(key)); }, py::arg("key"));
@@ -2158,8 +2186,8 @@ NB_MODULE(BlueEngine,m){
     //Camera: called with values it sets them (camera.pos(0,0,5)), called without values it returns the current ones (camera.pos())
     py::class_<Camera>(m,"Camera")
         .def("pos",[](const Camera& c){ return std::make_tuple(c.pos[0],c.pos[1],c.pos[2]); })
-        .def("pos",[](Camera& c,double x,double y,double z){ c.pos={x,y,z}; },py::arg("x"),py::arg("y"),py::arg("z"))
-        .def("pos",[](Camera& c,std::array<double,3> v){ c.pos=v; },py::arg("xyz"))
+        .def("pos",[](Camera& c,double x,double y,double z){ c.pos=finiteValues<3>({x,y,z}); },py::arg("x"),py::arg("y"),py::arg("z"))
+        .def("pos",[](Camera& c,std::array<double,3> v){ c.pos=finiteValues(v); },py::arg("xyz"))
         //Angles go from 0 to 360 (anything else is an error). yaw: 90 = turned to the right, 270 = to the left
         .def("yaw",[](const Camera& c){ return (float)wrapAngle(c.yaw); })
         .def("yaw",[](Camera& c,double degrees){ c.yaw=(float)checkAngle(degrees,"yaw"); },py::arg("degrees"))
@@ -2171,7 +2199,7 @@ NB_MODULE(BlueEngine,m){
         //fov: the opening of the view, greater than 0 and less than 180
         .def("fov",[](const Camera& c){ return c.fov; })
         .def("fov",[](Camera& c,double degrees){
-                 if (!(degrees>0.0 && degrees<180.0)){
+                 if (!(float(degrees)>0.f && float(degrees)<180.f && std::isfinite(1.f/float(degrees)))){
                      std::ostringstream msg;
                      msg<<"fov must be a number greater than 0 and less than 180 degrees (got "<<degrees<<")";
                      throw py::value_error(msg.str().c_str());
@@ -2188,12 +2216,12 @@ NB_MODULE(BlueEngine,m){
     py::class_<Model>(m,"Model")
         //Called with values they set them (model.pos(0,-1,-5)), called without values they return the current ones (model.pos())
         .def("pos",[](const Model& md){ return std::make_tuple(md.data.pos[0],md.data.pos[1],md.data.pos[2]); })
-        .def("pos",[](Model& md,double x,double y,double z){ md.data.pos[0]=x; md.data.pos[1]=y; md.data.pos[2]=z; },
+        .def("pos",[](Model& md,double x,double y,double z){ md.data.pos=finiteValues<3>({x,y,z}); },
              py::arg("x"),py::arg("y"),py::arg("z"))
-        .def("pos",[](Model& md,std::array<double,3> v){ for (int i=0; i<3; i++) md.data.pos[i]=v[i]; },py::arg("xyz"))
+        .def("pos",[](Model& md,std::array<double,3> v){ md.data.pos=finiteValues(v); },py::arg("xyz"))
         .def("scale",[](const Model& md){ return std::make_tuple(md.data.scale[0],md.data.scale[1],md.data.scale[2]); })
         .def("scale",[](Model& md,float x,float y,float z){
-                 md.data.scale[0]=scaleFactor(x); md.data.scale[1]=scaleFactor(y); md.data.scale[2]=scaleFactor(z); },
+                 md.data.scale={scaleFactor(x),scaleFactor(y),scaleFactor(z)}; },
              py::arg("x"),py::arg("y"),py::arg("z"))
         .def("scale",[](Model& md,const py::object& o){ setScaleFrom(md.data,o); },py::arg("value")) //one number or (x,y,z)
         .def("rotation",[](const Model& md){ return std::make_tuple(md.data.rot[0],md.data.rot[1],md.data.rot[2]); })
@@ -2201,7 +2229,8 @@ NB_MODULE(BlueEngine,m){
         .def("rotation",[](Model& md,double x,double y,double z){ setModelRotation(md.data,x,y,z); },
              py::arg("x"),py::arg("y"),py::arg("z"))
         .def("rotation",[](Model& md,std::array<double,3> v){ setModelRotation(md.data,v[0],v[1],v[2]); },py::arg("xyz"))
-        .def("move",[](Model& md,double x,double y,double z){ md.data.pos[0]+=x; md.data.pos[1]+=y; md.data.pos[2]+=z; },
+        .def("move",[](Model& md,double x,double y,double z){ const auto& p=md.data.pos;
+                 md.data.pos=finiteValues<3>({p[0]+x,p[1]+y,p[2]+z}); },
              py::arg("x")=0.0,py::arg("y")=0.0,py::arg("z")=0.0)
         //turns the model by these amounts (how much to turn, not angles: negative and bigger than 360 are fine); the rotation read stays from 0 to 360
         .def("rotate",[](Model& md,double x,double y,double z){ addModelRotation(md.data,x,y,z); },
@@ -2347,7 +2376,7 @@ NB_MODULE(BlueEngine,m){
                     throw py::value_error("Non-finite instance position");
                 if (colors) checkColor((*colors)[i]);
                 if (rotations) for (auto v:(*rotations)[i]) checkAngle(v,"rotation");
-                if (scales) for (auto v:(*scales)[i]) if (!(v>0 && std::isfinite(float(v)) && float(v)>0))
+                if (scales) for (auto v:(*scales)[i]) if (!validScale(float(v)))
                     throw py::value_error("Expected positive instance scales");
             }
             if (!m.data.mesh) throw std::runtime_error("Model was unloaded");
@@ -2380,16 +2409,14 @@ NB_MODULE(BlueEngine,m){
     py::class_<Hud>(m,"Hud")
         //Called with values they set them (hud.pos(10,20)), called without values they return the current ones (hud.pos())
         .def("pos",[](const Hud& h){ return std::make_tuple(h.data.pos[0],h.data.pos[1]); })
-        .def("pos",[](Hud& h,double x,double y){ h.data.pos[0]=x; h.data.pos[1]=y; },py::arg("x"),py::arg("y"))
-        .def("pos",[](Hud& h,std::array<double,2> v){ h.data.pos[0]=v[0]; h.data.pos[1]=v[1]; },py::arg("xy"))
+        .def("pos",[](Hud& h,double x,double y){ h.data.pos=hudPixels({x,y}); },py::arg("x"),py::arg("y"))
+        .def("pos",[](Hud& h,std::array<double,2> v){ h.data.pos=hudPixels(v); },py::arg("xy"))
         //size in pixels (it starts as the size of the image)
         .def("size",[](const Hud& h){ return std::make_tuple(h.data.size[0],h.data.size[1]); })
         .def("size",[](Hud& h,double w,double hgt){
-                 if (!(w>=0.0) || !(hgt>=0.0)) throw py::value_error("The size of a HUD cannot be negative");
-                 h.data.size[0]=w; h.data.size[1]=hgt; },py::arg("width"),py::arg("height"))
+                 h.data.size=hudPixels({w,hgt},true); },py::arg("width"),py::arg("height"))
         .def("size",[](Hud& h,std::array<double,2> v){
-                 if (!(v[0]>=0.0) || !(v[1]>=0.0)) throw py::value_error("The size of a HUD cannot be negative");
-                 h.data.size[0]=v[0]; h.data.size[1]=v[1]; },py::arg("wh"))
+                 h.data.size=hudPixels(v,true); },py::arg("wh"))
         .def("rotation",[](const Hud& h){ return h.data.rot; })
         .def("rotation",[](Hud& h,double degrees,const std::optional<blue::Pixel>& pivot){
                  setHudRotation(h.data, degrees, pivot);
@@ -2399,10 +2426,10 @@ NB_MODULE(BlueEngine,m){
         .def("pivot",[](Hud& h,blue::Pixel p){ h.data.setPivot(p); },py::arg("pivot"),
              "Set the rotation pivot as fractions of width and height. The default is (0.5, 0.5).")
         .def("opacity",[](const Hud& h){ return h.data.opacity; })
-        .def("opacity",[](Hud& h,double value){ h.data.opacity=(float)std::min(1.0,std::max(0.0,value)); },py::arg("value"))
+        .def("opacity",[](Hud& h,double value){ h.data.opacity=hudOpacity(value); },py::arg("value"))
         .def("transparent",[](const Hud& h){ return h.data.transparent; })
         .def("transparent",[](Hud& h,bool on){ h.data.transparent=on; },py::arg("on"))
-        .def("move",[](Hud& h,double x,double y){ h.data.pos[0]+=x; h.data.pos[1]+=y; },py::arg("x")=0.0,py::arg("y")=0.0)
+        .def("move",[](Hud& h,double x,double y){ h.data.pos=hudPixels({h.data.pos[0]+x,h.data.pos[1]+y}); },py::arg("x")=0.0,py::arg("y")=0.0)
         .def("rotate",[](Hud& h,double degrees,const std::optional<blue::Pixel>& pivot){
                  const double delta = wrapAngle(checkTurn(degrees,"rotate"));
                  setHudRotation(h.data, wrapAngle(h.data.rot+delta), pivot);
@@ -2429,7 +2456,7 @@ NB_MODULE(BlueEngine,m){
                  auto next = h.data;
                  updateHudBounds(next, pos, size, rotation, points, thickness, pivot);
                  if (color) next.color = checkColor(*color);
-                 if (opacity) next.opacity = float(std::min(1.0,std::max(0.0,*opacity)));
+                 if (opacity) next.opacity = hudOpacity(*opacity);
                  if (transparent) next.transparent = *transparent;
                  h.data = next;
                  h.render(); },

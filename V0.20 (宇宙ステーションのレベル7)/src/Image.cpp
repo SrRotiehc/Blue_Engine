@@ -226,6 +226,8 @@ Image decodeImage(const Bytes& bytes, unsigned limit) {
 }
 
 Image loadImage(const std::string& path, unsigned limit) {
+    if (path.find('\0')!=std::string::npos)
+        throw std::invalid_argument("Image path contains a null character");
     try {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file) throw std::runtime_error("Cannot open image");

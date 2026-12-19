@@ -23,6 +23,8 @@ struct Lighting {
 
     static Lighting read(const std::string& path, bool optional=false) {
         Lighting v;
+        if (path.find('\0')!=std::string::npos)
+            throw std::invalid_argument("Lighting path contains a null character");
         if (optional && !std::filesystem::exists(path)) return v;
         std::ifstream in(path);
         if (!in) throw std::runtime_error("Cannot open lighting settings: "+path);

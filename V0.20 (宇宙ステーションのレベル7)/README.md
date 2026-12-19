@@ -174,7 +174,7 @@ model.addPhysics(body="dynamic", collider="auto", mass=1.0, gravity=True,
 
 ### Simulation clock and limits
 
-The normal `flip()` advances physics once after presentation for the next frame. It uses the engine's capped frame delta and a fixed 1/120 s accumulator. For deterministic stepping, call `be.setPhysicsAuto(False)` and then `be.stepPhysics(dt)` with 0 to 1 second per call. Use `be.setPhysicsAuto(True)` to resume. A manual step suppresses automatic advancement at the next `flip()` even if auto mode is enabled. Rendering a model twice never steps it twice.
+The solver estimates both the initial speed and the speed after force and gravity when choosing collision substeps. The normal `flip()` advances physics once after presentation for the next frame. It uses the engine's capped frame delta and a fixed 1/120 s accumulator. For deterministic stepping, call `be.setPhysicsAuto(False)` and then `be.stepPhysics(dt)` with 0 to 1 second per call. Use `be.setPhysicsAuto(True)` to resume. A manual step suppresses automatic advancement at the next `flip()` even if auto mode is enabled. Rendering a model twice never steps it twice.
 
 The native solver handles linear motion and contacts between oriented boxes and spheres. The broad phase sorts bounds on X before testing candidate pairs. Rotation follows the model's transform. Impacts do not generate angular velocity or torque. Concave meshes and capsules use simple proxy colliders. The solver takes up to 16 subdivisions per tick for speed. Extreme speeds or teleporting with `pos()` or `move()` can still skip thin obstacles. Use velocity for continuous movement.
 
@@ -270,7 +270,29 @@ For a lower GPU cost start with `shadow_size = 1024`, `shadow_filter = 1` and `i
 
 Use `be.loadModel("cube", texture="wall.png", normalMap="wall_normal.png")` for an RGB tangent-space normal map (+Y, OpenGL convention). The engine builds a tangent frame from UV derivatives. Supply valid UVs. The native OBJ loader supports independent `vn` indices, including negative indices, and MTL `norm` or `map_Kn` entries. Assimp materials use the normals slot on the same UV channel as the base color. An explicit base texture overrides imported material maps. Supply `normalMap=` as well if needed. Models without vertex normals use flat face normals. Rounded built-ins have smooth normals. Node transforms and nonuniform model scaling use inverse-transpose normal transforms.
 
-`lit=False`, `castShadow=False` and `receiveShadow=False` are independent options on `loadModel`. Change them later with `model.lighting(on)`, `model.castShadow(on)` and `model.receiveShadow(on)`. With `transparent=True`, texels with alpha at or below 0.5 do not enter the light pass. Use `castShadow=False` to exclude a whole model from the reflective shadow map.
+### Disable lighting for one model
+
+Keep global lighting enabled. To draw a marker using its own color and texture and leave it out of the light pass, use these settings after `be.start()`.
+
+```python
+marker = be.loadModel("cube", color=(255, 175, 60),
+                      lit=False, castShadow=False, receiveShadow=False)
+
+# Apply the same settings to an existing object.
+marker.lighting(False)
+marker.castShadow(False)
+marker.receiveShadow(False)
+```
+
+Each switch is independent. Set it to `True` to restore that behavior on subsequent draws.
+
+| Option on load | Method | Effect when disabled |
+| --- | --- | --- |
+| `lit=False` | `model.lighting(False)` | Draw with the base texture, material color, tint and global shade. Skip lighting, normal mapping and shadow reception in the camera pass. The object can still cast a shadow. |
+| `castShadow=False` | `model.castShadow(False)` | Leave this model out of the light pass, including its contribution to reflected light. Other objects keep their shadows. |
+| `receiveShadow=False` | `model.receiveShadow(False)` | Keep the model lit and skip direct shadow attenuation. Indirect lighting remains enabled when configured. |
+
+These controls apply to built-in shapes, imported models, animations and copies drawn with `renderInstances()`. They leave other models sharing the mesh unchanged. With `transparent=True`, texels with alpha at or below 0.5 do not enter the light pass.
 
 ## Internal resolution
 
@@ -546,6 +568,7 @@ python3.12 -I -S tests/primitives.py
 python3.12 -I -S tests/physics.py
 python3.12 -I -S tests/animation.py
 python3.12 -I -S tests/rendering.py
+python3.12 -I -S tests/regressions.py
 python3.12 -I -S tests/audio.py
 ```
 

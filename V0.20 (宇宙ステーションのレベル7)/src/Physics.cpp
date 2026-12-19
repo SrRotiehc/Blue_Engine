@@ -21,6 +21,10 @@ Vec checked(Vec v) {
         throw std::invalid_argument("Physics vectors must be finite");
     return v;
 }
+Vec accelerationOf(const Body& b,const Vec& gravity) {
+    return b.type==Type::Dynamic
+        ? checked(b.force*b.inverseMass+(b.gravity ? gravity : Vec{})) : Vec{};
+}
 struct Contact {
     Vec normal{}; // from a to b
     double depth=0;
@@ -250,7 +254,10 @@ void World::tick(double dt) {
         shapes.emplace_back(*b);
         const auto& s=shapes.back();
         if (b->type==Type::Static || b->sensor || !b->collision) continue;
-        speed=std::max(speed,length(b->velocity));
+        // A body can start at rest and cross a thin surface within one
+        // tick. Bound each substep by both endpoint speeds of free motion.
+        Vec end=checked(b->velocity+accelerationOf(*b,acceleration)*dt);
+        speed=std::max({speed,length(b->velocity),length(end)});
         width=std::min(width,b->sphere ? s.extent[0] : *std::min_element(s.half.begin(),s.half.end()));
     }
     // Bound the extra cost of fast objects. Extremely fast shots can still tunnel.
@@ -263,9 +270,7 @@ void World::solve(double dt) {
         auto& b=*shape.body;
         if (b.type==Type::Static) continue;
         hasDynamic|=b.inverseMass>0 && b.collision && !b.sensor;
-        Vec delta{};
-        if (b.type==Type::Dynamic)
-            delta=(b.force*b.inverseMass+(b.gravity ? acceleration : Vec{}))*dt;
+        Vec delta=accelerationOf(b,acceleration)*dt;
         Vec motion=(b.velocity+delta*.5)*dt;
         b.velocity=checked(b.velocity+delta);
         b.transform.pos=checked(b.transform.pos+motion);

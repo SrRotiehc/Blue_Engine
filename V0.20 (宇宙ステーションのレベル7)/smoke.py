@@ -52,6 +52,7 @@ gpus = be.setGPU()
 assert isinstance(gpus, list) and repr(gpus).startswith("Available GPUs")
 assert str(gpus) == repr(gpus)
 be.camera.pos((0, 0, 5))
+assert not be.running()
 be.camera.yaw(360)
 assert be.camera.yaw() == 0
 for func, value, error in [(be.setGPU, True, TypeError),
@@ -419,3 +420,4 @@ if "--events" in sys.argv:
     runpy.run_path(str(Path(__file__).parent/"tests"/"physics.py"),run_name="__main__")
     runpy.run_path(str(Path(__file__).parent/"tests"/"animation.py"),run_name="__main__")
     runpy.run_path(str(Path(__file__).parent/"tests"/"rendering.py"),run_name="__main__")
+    runpy.run_path(str(Path(__file__).parent/"tests"/"regressions.py"),run_name="__main__")
