@@ -3,6 +3,7 @@
 #include "src/Physics.h"
 #include "src/Animation.h"
 #include "src/Skin.h"
+#include "src/ShadowRegion.h"
 #include <unordered_set>
 #include "src/Audio.h"
 #include "src/Window.h"
@@ -148,10 +149,13 @@ struct GpuPose {
     GLuint texture=0,buffer=0;
     phys::Bounds bounds;
     std::uint64_t revision=0;
+    bool pending=false;
+    void upload(const anim::SkinBinding& layout);
     ~GpuPose();
 };
 struct RenderStats {
     std::uint64_t draws3D=0,instancedDraws=0,instances=0,hudDraws=0,hudItems=0;
+    std::uint64_t shadowPixels=0,shadowDraws=0;
     std::uint64_t gpuPoses=0,cpuPoses=0,poseBytes=0;
 } stats,lastStats;
 bool gpuSkinning=true,instancing=true,hudBatching=false;
@@ -184,6 +188,26 @@ std::array<double,3> g_windowColor={0.0,0.0,0.0}; //background color (0-255), ch
 bool g_frameStarted=false;             //the screen was already cleared for the frame that is being drawn
 blue::Window win;
 #include "src/RenderTargets.h"
+void GpuPose::upload(const anim::SkinBinding& layout) {
+    bool first=!buffer;
+    if (first) gl.GenBuffers(1,&buffer);
+    gl.BindBuffer(GL_TEXTURE_BUFFER,buffer);
+    auto bytes=layout.palette.size()*sizeof(anim::SkinMatrix);
+    gl.BufferData(GL_TEXTURE_BUFFER,GLsizeiptr(bytes),layout.palette.data(),GL_STREAM_DRAW);
+    gl.BindBuffer(GL_TEXTURE_BUFFER,0);
+    if (first) {
+        glGenTextures(1,&texture);
+        gl.ActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_BUFFER,texture);
+        gl.TexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,buffer);
+        glBindTexture(GL_TEXTURE_BUFFER,0);
+        gl.ActiveTexture(GL_TEXTURE0);
+    }
+    if (glGetError()!=GL_NO_ERROR) throw std::runtime_error("Could not upload skin palette");
+    ++stats.gpuPoses;
+    stats.poseBytes+=bytes;
+    pending=false;
+}
 GpuPose::~GpuPose() {
     if (g_glAlive && texture) glDeleteTextures(1,&texture);
     if (g_glAlive && buffer) gl.DeleteBuffers(1,&buffer);
@@ -717,6 +741,7 @@ struct Caster {
     Color color;
     std::array<float,3> shade;
     bool transparent;
+    blue::ShadowRegion region;
     bool operator==(const Caster& b) const {
         return geometry==b.geometry && material==b.material && transparent==b.transparent &&
                pose.pos==b.pose.pos && pose.rot==b.pose.rot && pose.scale==b.pose.scale &&
@@ -732,7 +757,8 @@ struct ShadowCache {
 // Separate conservative tests for the camera and the light. Project the
 // local bounds in homogeneous coordinates, without dividing by w. This also
 // works for rotated, nonuniform and near-plane crossing geometry.
-bool inVolume(const Mat4& clip,const phys::Bounds& box,ClipMatrix& out) {
+bool inVolume(const Mat4& clip,const phys::Bounds& box,ClipMatrix& out,
+              blue::ShadowRegion* region=nullptr) {
     for (int i=0;i<16;++i) out[i]=float(clip.m[i]);
     double center[4],radius[4];
     for (int i=0;i<4;++i) {
@@ -746,6 +772,7 @@ bool inVolume(const Mat4& clip,const phys::Bounds& box,ClipMatrix& out) {
     }
     double w=center[3]+radius[3];
     for (int i=0;i<3;++i) if (std::abs(center[i])>w+radius[i]) return false;
+    if (region) *region=blue::ShadowRegion::project(center,radius,lighting.size);
     return true;
 }
 
@@ -893,7 +920,11 @@ void flushScene() {
         sendMatrix(p.uLightView,view.light);
     }
     if (view.lit && lighting.needsMap()) {
-        if (!shadows.valid || shadows.origin!=view.camera.pos || shadows.last!=shadows.current) {
+        const int size=lighting.size;
+        const blue::ShadowRegion full{0,0,size,size};
+        auto region=(!shadows.valid || shadows.origin!=view.camera.pos)
+                  ? full : blue::shadowDamage(shadows.last,shadows.current);
+        if (region.area()) {
             shadows.valid=false;
             bool depthOnly=lighting.indirect==0;
             lightTarget.resize(lighting.size,lighting.size,true,depthOnly);
@@ -901,8 +932,22 @@ void flushScene() {
             gl.ActiveTexture(GL_TEXTURE0);
             lightTarget.bind();
             glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+            // A small change needs only the covered part of the map. Replay
+            // every intersecting caster in original order, including the floor.
+            const bool partial=region.area()<full.area()*3/4;
+            if (partial) {
+                std::size_t index=0;
+                for (auto& item:scene) if (item.caster)
+                    item.caster=region.overlaps(shadows.current[index++].region);
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(region.left,region.bottom,region.width(),region.height());
+            }
             glClear(GL_DEPTH_BUFFER_BIT);
+            stats.shadowPixels+=partial?region.area():full.area();
+            auto before=stats.draws3D;
             drawPass(p,depthOnly?3:1);
+            stats.shadowDraws+=stats.draws3D-before;
+            if (partial) glDisable(GL_SCISSOR_TEST);
             bindScene();
             glPolygonMode(GL_FRONT_AND_BACK,g_wireframe?GL_LINE:GL_FILL);
             shadows.last.swap(shadows.current);
@@ -921,7 +966,7 @@ void flushScene() {
 }
 
 void flushHud();
-void drawModel(Model_set& m,bool defer=false) {
+void drawModel(Model_set& m,const anim::SkinBinding* layout,bool defer=false) {
     flushHud();
     beginFrame();
     if (!m.mesh || (m.blank && m.transparent)) return;
@@ -947,13 +992,17 @@ void drawModel(Model_set& m,bool defer=false) {
     ClipMatrix cameraClip{},lightClip{};
     const auto& bounds=m.skin?m.skin->bounds:m.mesh->bounds;
     bool visible=inVolume(view.vp*model,bounds,cameraClip);
-    bool caster=lighting.needsMap() && m.castShadow && inVolume(view.lightVP*model,bounds,lightClip);
+    blue::ShadowRegion region;
+    bool caster=lighting.needsMap() && m.castShadow && inVolume(view.lightVP*model,bounds,lightClip,&region);
     if (!visible && !caster) return;
+    // Evaluate bounds before streaming. Keep offscreen poses pending until
+    // one copy needs them in the camera or light volume.
+    if (m.skin && m.skin->pending) m.skin->upload(*layout);
     std::array<float,3> shade={g_shade[0],g_shade[1],g_shade[2]};
     Mat4 normal;
     if (lighting.enabled) normal=rotation*matScale(1./m.scale[0],1./m.scale[1],1./m.scale[2]);
     scene.push_back({m,shade,model,normal,cameraClip,lightClip,visible,caster});
-    if (caster) shadows.current.push_back({m.skin?m.skin->revision:m.mesh->revision,m.material->revision,m,m.color,shade,m.transparent});
+    if (caster) shadows.current.push_back({m.skin?m.skin->revision:m.mesh->revision,m.material->revision,m,m.color,shade,m.transparent,region});
     view.lit|=visible && lighting.enabled && m.lit;
     view.opaque&=!m.transparent;
     if (!lighting.enabled && !defer) flushScene();
@@ -1121,6 +1170,8 @@ public:
         return phys::Bounds::fromVertices(v.data(),v.size()/VERTEX_FLOATS,VERTEX_FLOATS);
     }
     void meshEdited() {
+        // resetMesh() can also be a no-op while a culled pose is pending.
+        if (data.skin && data.skin->pending) player->upload=true;
         binding.reset();
         cpuOnly=false;
         if (!body || (!autoSize && !autoCenter)) return;
@@ -1131,7 +1182,7 @@ public:
     std::unique_ptr<anim::SkinBinding> binding;
     bool cpuOnly=false;
 
-    bool uploadSkin() {
+    bool prepareSkin() {
         if (!gpuSkinning || cpuOnly) return false;
         if (!binding) {
             auto layout=std::make_unique<anim::SkinBinding>();
@@ -1158,35 +1209,25 @@ public:
             data.mesh=std::move(base);
             binding=std::move(layout);
         }
+        bool changed=false;
+        const auto bounds=binding->update(*player,&changed);
+        if (!changed && data.skin) {
+            player->topology=player->upload=false;
+            return true;
+        }
         // Snapshot a different palette if render() already queued an earlier
         // pose of this model. The immutable bind mesh is shared by both.
         if (!data.skin || !data.skin.unique()) data.skin=std::make_shared<GpuPose>();
         auto& pose=*data.skin;
-        pose.bounds=binding->update(*player);
+        pose.bounds=bounds;
         pose.revision=++nextRevision;
-        bool first=!pose.buffer;
-        if (first) gl.GenBuffers(1,&pose.buffer);
-        gl.BindBuffer(GL_TEXTURE_BUFFER,pose.buffer);
-        auto bytes=binding->palette.size()*sizeof(anim::SkinMatrix);
-        gl.BufferData(GL_TEXTURE_BUFFER,GLsizeiptr(bytes),binding->palette.data(),GL_STREAM_DRAW);
-        gl.BindBuffer(GL_TEXTURE_BUFFER,0);
-        if (first) {
-            glGenTextures(1,&pose.texture);
-            gl.ActiveTexture(GL_TEXTURE5);
-            glBindTexture(GL_TEXTURE_BUFFER,pose.texture);
-            gl.TexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,pose.buffer);
-            glBindTexture(GL_TEXTURE_BUFFER,0);
-            gl.ActiveTexture(GL_TEXTURE0);
-        }
-        if (glGetError()!=GL_NO_ERROR) throw std::runtime_error("Could not upload skin palette");
-        ++stats.gpuPoses;
-        stats.poseBytes+=bytes;
+        pose.pending=true;
         player->topology=player->upload=false;
         return true;
     }
     void syncPose() {
         if (!player || !player->upload) return;
-        if (uploadSkin()) return;
+        if (prepareSkin()) return;
         if (data.skin) {
             data.skin.reset();
             binding.reset();
@@ -1255,7 +1296,7 @@ public:
     Model& operator=(const Model&)=delete;
     ~Model(){ unload(); }
 
-    void render(){ syncPose(); drawModel(data); }
+    void render(){ syncPose(); drawModel(data,binding.get()); }
 
     //Textures belong to the model. The final owner releases the shared buffers.
     //After this the model is not drawn anymore
@@ -1983,6 +2024,8 @@ NB_MODULE(BlueEngine,m){
         const auto& s=g_frameStarted?stats:lastStats;
         py::dict d;
         d["draws3D"]=s.draws3D;
+        d["shadowDraws"]=s.shadowDraws;
+        d["shadowPixels"]=s.shadowPixels;
         d["instancedDraws"]=s.instancedDraws;
         d["instances"]=s.instances;
         d["hudDraws"]=s.hudDraws;
@@ -2315,7 +2358,7 @@ NB_MODULE(BlueEngine,m){
                 if (colors) copy.color=(*colors)[i];
                 if (rotations) for (int k=0;k<3;++k) copy.rot[k]=float((*rotations)[i][k]);
                 if (scales) for (int k=0;k<3;++k) copy.scale[k]=float((*scales)[i][k]);
-                drawModel(copy,true);
+                drawModel(copy,m.binding.get(),true);
             }
             if (!lighting.enabled) flushScene();
         },py::arg("positions"),py::arg("rotations")=py::none(),

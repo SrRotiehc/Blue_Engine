@@ -209,6 +209,7 @@ void Player::step(double dt) {
 void Player::seek(double seconds) {
     if (active<0 || !(seconds>=0 && seconds<=duration("")))
         throw std::invalid_argument("Seek outside current animation");
+    if (seconds==time && from.empty()) return;
     time=seconds;
     from.clear();
     invalidate();

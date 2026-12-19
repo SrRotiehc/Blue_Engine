@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <cstring>
 
 namespace blue::anim {
 // GPU-independent binding and pose preparation. One palette slot can be a
@@ -34,6 +35,7 @@ class SkinBinding {
         }
     };
     std::vector<Group> groups;
+    bool initialized=false;
 public:
     std::vector<SkinMatrix> palette;
     bool build(const Player& player,std::size_t limit,std::vector<SkinVertex>& stream) {
@@ -42,6 +44,7 @@ public:
         std::size_t count=points.size()/MeshData::stride;
         std::size_t slots=rig.joints.size()+std::max<std::size_t>(1,rig.parts.size());
         if (slots>limit || slots>(1u<<23) || !count) return false;
+        initialized=false;
         groups.clear();
         groups.reserve(slots);
         stream.assign(count,{});
@@ -72,7 +75,8 @@ public:
         return true;
     }
 
-    physics::Bounds update(Player& player) {
+    physics::Bounds update(Player& player,bool* changed=nullptr) {
+        bool different=!initialized;
         const auto& world=player.transforms();
         physics::Vec minimum,maximum;
         minimum.fill(std::numeric_limits<double>::infinity());
@@ -81,8 +85,12 @@ public:
             const auto& g=groups[j];
             if (!g.used) continue;
             auto& p=palette[j];
-            p.point=world[g.node]*g.inverse;
-            p.normal=p.point.normalMatrix();
+            const auto next=world[g.node]*g.inverse;
+            if (!initialized || std::memcmp(p.point.m,next.m,sizeof(next.m))!=0) {
+                p.point=next;
+                p.normal=p.point.normalMatrix();
+                different=true;
+            }
             // A normalized weighted vertex lies inside the union's bounding
             // box. Transform each joint's local box instead of all its points.
             for (int i=0;i<3;++i) {
@@ -104,6 +112,8 @@ public:
             box.center[i]=(minimum[i]+maximum[i])*.5;
             box.size[i]=maximum[i]-minimum[i];
         }
+        initialized=true;
+        if (changed) *changed=different;
         return box;
     }
 };
