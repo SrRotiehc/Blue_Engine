@@ -1,5 +1,5 @@
-"""BlueEngine V0.20 physics playground. A/D move, Space jumps, R resets."""
-import BlueEngine as be
+"""TheRottenEngine V0.20 physics playground. A/D move, Space jumps, R resets."""
+import tre as be
 
 
 def build():
@@ -27,7 +27,7 @@ def build():
 
 
 def main():
-    be.start(960,540,"BlueEngine | Physics",resizable=True)
+    be.start(960,540,"TRE | Physics",resizable=True)
     try:
         be.camera.pos(0,4.9,13)
         be.camera.pitch(12)

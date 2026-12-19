@@ -1,4 +1,4 @@
-"""Exercise BlueEngine's two Linux binaries in a real SDL/OpenGL context."""
+"""Exercise TheRottenEngine's two Linux binaries in a real SDL/OpenGL context."""
 import base64
 import ctypes
 import hashlib
@@ -37,11 +37,18 @@ JPEG = base64.b64decode(
 
 directory = Path(__file__).resolve().parent / "Compilations"
 sys.path.insert(0, str(directory))
-import BlueEngine as be
+import tre
+import tre as be
+
+assert tre is be and tre.__name__ == "tre" and tre.__version__ == "0.20"
+assert all(cls.__module__ == "tre" for cls in
+           (tre.Camera, tre.Model, tre.Hud, tre.Sound, tre.Playback, type(tre.setGPU())))
+assert "BlueEngine" not in sys.modules
+print("TRE_IMPORT_OK", sys.version.split()[0])
 
 module = Path(be.__file__).resolve()
-name = ("BlueEngine.cpython-311-x86_64-linux-gnu.so"
-        if sys.version_info[:2] == (3, 11) else "BlueEngine.abi3.so")
+name = ("tre.cpython-311-x86_64-linux-gnu.so"
+        if sys.version_info[:2] == (3, 11) else "tre.abi3.so")
 assert module == directory / name, module
 print(sys.version, module, hashlib.sha256(module.read_bytes()).hexdigest())
 assert be._versions()["engine"] == "V0.20 (宇宙ステーションのレベル7)"
@@ -357,9 +364,17 @@ with tempfile.TemporaryDirectory() as tmp:
     tex.write_bytes(png())
     jpg = Path(tmp) / "photo.jpg"
     jpg.write_bytes(JPEG)
-    be.start(160, 120, "BlueEngine test")
+    tre.start(160, 120)
     be.setLighting(False)  # Reference colors for texture and geometry tests.
     try:
+        sdl = ctypes.CDLL("libSDL2-2.0.so.0")
+        sdl.SDL_GL_GetCurrentWindow.restype = ctypes.c_void_p
+        sdl.SDL_GetWindowTitle.argtypes = [ctypes.c_void_p]
+        sdl.SDL_GetWindowTitle.restype = ctypes.c_char_p
+        window = sdl.SDL_GL_GetCurrentWindow()
+        assert window and sdl.SDL_GetWindowTitle(window) == b"TheRottenEngine"
+        be.windowTitle("TRE test")
+        assert sdl.SDL_GetWindowTitle(window) == b"TRE test"
         be.ver()
         assert be.running() and be.gpuName()
         assert be.deltaTime() == 1 / 60

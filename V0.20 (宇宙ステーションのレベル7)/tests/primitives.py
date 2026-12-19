@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Compilations"))
-import BlueEngine as be
+import tre as be
 
 gl = ctypes.CDLL("libGL.so.1")
 black, white = (0, 0, 0), (255, 255, 255)

@@ -1,13 +1,13 @@
-# BlueEngine, a simple 3D Python Engine.
+# TRE, a simple 3D Python Engine (README OUTDATED).
 <table align="right">
   <tr>
     <td>
-      <img src="BlueEngineLogo.png" width="200" alt="BlueEngine Logo">
+      <img src="TRE_logo.png" width="200" alt="TRE Logo">
     </td>
   </tr>
   <tr>
     <td align="center">
-      (Art by betrayedreaper)
+      TheRottenEngine
     </td>
   </tr>
 </table>

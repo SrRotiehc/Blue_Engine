@@ -1,7 +1,7 @@
-name: Test BlueEngine V0.20
+name: Test TheRottenEngine V0.20
 on:
   push:
-    branches: [dev/v0.20]
+    branches: [dev/v0.20, main]
     paths:
       - 'V0.20 (宇宙ステーションのレベル7)/**'
       - '.github/workflows/v020.yml'
@@ -118,15 +118,18 @@ jobs:
           cp "$RUNNER_TEMP/jpeg/libturbojpeg.a" "$RUNNER_TEMP/codec/lib/"
           cp ../.ci-jpeg/src/turbojpeg.h "$RUNNER_TEMP/codec/include/"
           echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/codec:$RUNNER_TEMP/formats" >> "$GITHUB_ENV"
-          echo "BLUEENGINE_STATIC_JPEG=ON" >> "$GITHUB_ENV"
+          echo "TRE_STATIC_JPEG=ON" >> "$GITHUB_ENV"
       - name: Build CPython 3.11 and 3.12 stable ABI modules
         run: |
+          # Build from source even when the checkout includes prebuilt modules.
+          rm -f Compilations/tre.abi3.so Compilations/tre.cpython-311-x86_64-linux-gnu.so
           bash Build.sh
-          grep 'Py_LIMITED_API=0x030[Cc]0000' .build/python-3.12/CMakeFiles/BlueEngine.dir/flags.make
+          grep 'Py_LIMITED_API=0x030[Cc]0000' .build/python-3.12/CMakeFiles/tre.dir/flags.make
           cd Compilations
           test "$(find . -name '*.so' | wc -l)" -eq 2
           for f in *.so; do
             readelf -d "$f" | grep NEEDED
+            test "$(nm -D --defined-only "$f" | awk '/ PyInit_/ {print $3}')" = PyInit_tre
             if readelf -d "$f" | grep -Ei 'libpython|libturbojpeg|libwebp|libassimp'; then exit 1; fi
           done
           sha256sum *.so | tee SHA256SUMS
@@ -159,12 +162,12 @@ jobs:
         run: |
           python3.12 -m venv "$RUNNER_TEMP/audit"
           "$RUNNER_TEMP/audit/bin/python" -m pip install -q abi3audit
-          "$RUNNER_TEMP/audit/bin/abi3audit" --verbose --strict --assume-minimum-abi3 3.12 Compilations/BlueEngine.abi3.so
+          "$RUNNER_TEMP/audit/bin/abi3audit" --verbose --strict --assume-minimum-abi3 3.12 Compilations/tre.abi3.so
       - uses: actions/upload-artifact@v6
         with:
-          name: BlueEngine-V0.20-dev-Linux-x86_64
+          name: TRE-V0.20-Linux-x86_64
           path: |
-            V0.20 (宇宙ステーションのレベル7)/Compilations/BlueEngine*.so
+            V0.20 (宇宙ステーションのレベル7)/Compilations/tre*.so
             V0.20 (宇宙ステーションのレベル7)/Compilations/SHA256SUMS
             V0.20 (宇宙ステーションのレベル7)/Compilations/THIRD_PARTY_NOTICES.txt
           if-no-files-found: error

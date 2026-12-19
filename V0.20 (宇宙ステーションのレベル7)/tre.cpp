@@ -9,6 +9,7 @@
 #include "src/Window.h"
 #include "src/Lighting.h"
 #include "src/Gpu.h"
+#include "TreIcon.h"
 #include <bitset>
 #include <limits>
 #include <cctype>
@@ -194,7 +195,7 @@ struct Model_set : phys::Transform {
 const double pi_val=3.141592653589793;
 const double mul_color=0.003921569;
 
-//Engine state (everything the python script controls through the "BlueEngine" module)
+//Engine state (everything the python script controls through the "tre" module)
 int w_x=1600;
 int w_y=800;
 SDL_Window* g_window=nullptr;
@@ -1398,7 +1399,7 @@ void setScaleFrom(Model_set& d,const py::object& o){
 }
 
 void requireGL(){
-    if (!g_glAlive) throw std::runtime_error("The engine is not running: call BlueEngine.start() first");
+    if (!g_glAlive) throw std::runtime_error("The engine is not running: call tre.start() first");
 }
 
 //Rebuilds the perspective projection matrix (60 degrees fov by default)
@@ -1417,7 +1418,7 @@ void applyProjection(){
     g_camera.dirty=false;
 }
 
-//Functions that python can call BlueEngine
+//Functions exposed to Python
 
 //Frame rate: -1 = the default (vsync: the monitor refresh rate), 0 = no limit, above 0 = limit in frames per second
 double g_targetFps=-1.0;
@@ -1490,11 +1491,19 @@ void makeHudQuad(){
     if (!uploadMesh(g_hudQuad,vertices,4*VERTEX_FLOATS,indices,6)) throw std::runtime_error("The GPU could not store the HUD quad");
 }
 
+void setWindowIcon(blue::Image image) {
+    auto surface=SDL_CreateRGBSurfaceWithFormatFrom(image.rgba.data(),image.width,image.height,32,
+                                                   image.width*4,SDL_PIXELFORMAT_RGBA32);
+    if (!surface) throw std::runtime_error(SDL_GetError());
+    SDL_SetWindowIcon(g_window,surface);
+    SDL_FreeSurface(surface);
+}
+
 //Creates the window and the OpenGL context (3.3 core: there is no fixed pipeline, everything goes through the shaders)
 void engineInit(int width,int height,const std::string& title,bool resizable,
                 const std::string& mode="windowed",int monitor=0,bool maximized=false,
                 bool bordered=true,int refresh=0){
-    if (g_glAlive) throw std::runtime_error("BlueEngine.start was already called");
+    if (g_glAlive) throw std::runtime_error("tre.start was already called");
     lighting=blue::Lighting::read("lighting.txt",true);
     w_x=width; w_y=height;
     if (mode!="exclusive" || width || height) blue::Window::validate({width,height});
@@ -1523,6 +1532,7 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
                                  (maximized?SDL_WINDOW_MAXIMIZED:0));
         if (!g_window) throw std::runtime_error(std::string("Window error: ")+SDL_GetError());
         win.handle=g_window;
+        setWindowIcon(blue::decodePng(blue::Bytes(treIcon, treIcon+sizeof(treIcon)),64));
         win.change(mode,{mode=="exclusive"?width:0,mode=="exclusive"?height:0,refresh},monitor);
         g_context=SDL_GL_CreateContext(g_window);
         if (!g_context) throw std::runtime_error(std::string("Context error (OpenGL 3.3 is required): ")+SDL_GetError());
@@ -1786,11 +1796,11 @@ void engineSetFPS(const py::object& fps){
 
 //Versions used by ver(). The OpenGL ones only exist after start(): None before it
 #if defined(__clang__)
-#define BLUE_COMPILER __VERSION__
+#define TRE_COMPILER __VERSION__
 #elif defined(__GNUC__)
-#define BLUE_COMPILER "GCC " __VERSION__
+#define TRE_COMPILER "GCC " __VERSION__
 #else
-#define BLUE_COMPILER "unknown compiler"
+#define TRE_COMPILER "unknown compiler"
 #endif
 py::dict engineVersions(){
     py::dict d;
@@ -1800,7 +1810,7 @@ py::dict engineVersions(){
     d["sdl_compiled"]=py::make_tuple((int)compiled.major,(int)compiled.minor,(int)compiled.patch);
     d["engine"]="V0.20 (宇宙ステーションのレベル7)";
     d["nanobind"]=py::make_tuple(NB_VERSION_MAJOR,NB_VERSION_MINOR,NB_VERSION_PATCH);
-    d["compiler"]=std::string(BLUE_COMPILER);
+    d["compiler"]=std::string(TRE_COMPILER);
     d["cpp"]=(long)__cplusplus;
     auto gl=[](GLenum name)->py::object{
         const GLubyte* s=glGetString(name);
@@ -1821,7 +1831,7 @@ void printVersions() {
                std::to_string(py::cast<int>(parts[1])) + "." +
                std::to_string(py::cast<int>(parts[2]));
     };
-    print("BlueEngine", info["engine"]);
+    print("TheRottenEngine (TRE)", info["engine"]);
     std::string version = Py_GetVersion();
     print("  Python    ", version.substr(0, version.find(' ')), "(CPython)");
     print("  nanobind  ", dotted(info["nanobind"]));
@@ -1964,8 +1974,9 @@ void bindSoundControls(py::module_& m) {
     m.def("isSoundPaused", [](const T& s) { return audio::isSoundPaused(s); }, py::arg("sound"));
 }
 
-NB_MODULE(BlueEngine,m){
-    m.doc()="BlueEngine: window, input, camera, models and audio controlled from Python";
+NB_MODULE(tre,m){
+    m.doc()="TheRottenEngine (TRE) for Python. Native 3D graphics, audio, animation and physics.";
+    m.attr("__version__")="0.20";
     py::module_::import_("atexit").attr("register")(py::cpp_function(&engineQuit));
 
     m.def("start", [](std::optional<int> w, std::optional<int> h, const std::string& title, bool resizable,
@@ -1978,7 +1989,7 @@ NB_MODULE(BlueEngine,m){
                    mode,monitor,maximized,bordered,refresh);
         frame = {};
         updateFrame(true);
-    }, py::arg("width").none()=py::none(), py::arg("height").none()=py::none(), py::arg("title")="Blue Engine", py::arg("resizable")=false,
+    }, py::arg("width").none()=py::none(), py::arg("height").none()=py::none(), py::arg("title")="TheRottenEngine", py::arg("resizable")=false,
        py::arg("mode")="windowed",py::arg("monitor")=0,py::arg("maximized")=false,
        py::arg("bordered")=true,py::arg("refresh")=0);
     m.def("quit", []() { frame.stopped = true; engineQuit(); });
@@ -2152,12 +2163,7 @@ NB_MODULE(BlueEngine,m){
     },py::arg("on"));
     m.def("windowIcon",[](const std::string& path){
         requireGL();
-        auto image=blue::loadImage(path,4096);
-        auto surface=SDL_CreateRGBSurfaceWithFormatFrom(image.rgba.data(),image.width,image.height,32,
-                                                       image.width*4,SDL_PIXELFORMAT_RGBA32);
-        if (!surface) throw std::runtime_error(SDL_GetError());
-        SDL_SetWindowIcon(g_window,surface);
-        SDL_FreeSurface(surface);
+        setWindowIcon(blue::loadImage(path,4096));
     },py::arg("path"));
     m.def("windowMaximize",[](){ requireGL(); win.windowed(); SDL_MaximizeWindow(g_window); updateWindowSize(); });
     m.def("windowMinimize",[](){ requireGL(); SDL_MinimizeWindow(g_window); });

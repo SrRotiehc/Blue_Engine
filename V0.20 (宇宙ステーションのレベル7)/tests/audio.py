@@ -12,7 +12,7 @@ import wave
 os.environ["SDL_AUDIODRIVER"] = "disk"
 os.environ["SDL_DISKAUDIODELAY"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Compilations"))
-import BlueEngine as be
+import tre as be
 
 
 def expect(error, func, *args):

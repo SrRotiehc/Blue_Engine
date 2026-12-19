@@ -7,7 +7,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"Compilations"))
-import BlueEngine as be
+import tre as be
 
 
 def close(a, b, eps=1e-5):

@@ -1,6 +1,6 @@
-"""BlueEngine V0.20 -- built-in meshes, no external art or Python packages."""
+"""TheRottenEngine V0.20 -- built-in meshes, no external art or Python packages."""
 import math
-import BlueEngine as be
+import tre as be
 
 
 def scene():
@@ -32,7 +32,7 @@ def scene():
 
 
 def main():
-    be.start(1280,720,"BlueEngine V0.20 | Lighting",resizable=True)
+    be.start(1280,720,"TheRottenEngine V0.20 | Lighting",resizable=True)
     try:
         be.setResolution(1280,720)
         be.camera.pos(0,4.15,9)

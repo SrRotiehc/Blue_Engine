@@ -1,6 +1,6 @@
 """Scout. 1/2/3 switch clips, Space pauses, E changes the antenna, R resets."""
 from pathlib import Path
-import BlueEngine as be
+import tre as be
 
 
 def stage():

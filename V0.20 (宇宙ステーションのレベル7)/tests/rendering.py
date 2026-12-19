@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Compilations"))
-import BlueEngine as be
+import tre as be
 
 gl = ctypes.CDLL("libGL.so.1")
 W, H = 192, 128

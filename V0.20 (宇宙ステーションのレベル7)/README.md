@@ -1,22 +1,22 @@
-# BlueEngine V0.20 (宇宙ステーションのレベル7)
+# TheRottenEngine (TRE) V0.20 · 宇宙ステーションのレベル7
 
-Development build for Linux x86_64, based on V0.15 (Erl King). Games still use `import BlueEngine as be`. The extension contains the engine implementation in C++17. The public Python API, model and HUD methods, and low-level SDL entry points carry over from V0.15.
+The native Python module is now `tre`. Use `import tre` for calls like `tre.start()`, or `import tre as be` to keep existing `be.*` calls. Both imports share the same engine, camera and window. V0.15 and earlier use `BlueEngine`.
 
 ## Run a game
 
-Use standard CPython with the GIL, SDL2, OpenGL 3.3 or newer and zlib. Place the matching module beside the game script and keep its name. Move older BlueEngine binaries out of the import path before testing.
+Use Linux x86_64, standard CPython with the GIL, SDL2 2.0.16 or newer, OpenGL 3.3 or newer and zlib. Copy the matching module beside the game script. Keep its filename. Both builds include the default TRE window icon. Set a custom icon with `be.windowIcon("icon.png")` after startup.
 
 | CPython | Module in `Compilations/` |
 | --- | --- |
-| 3.11 | `BlueEngine.cpython-311-x86_64-linux-gnu.so` |
-| 3.12 through 3.15 | `BlueEngine.abi3.so` |
+| 3.11 | `tre.cpython-311-x86_64-linux-gnu.so` |
+| 3.12 through 3.15 | `tre.abi3.so` |
 
-There are no Python packages to install at runtime. The engine no longer embeds or executes `main.py`. NumPy, Pillow and nanobind are unnecessary on the player's machine. The version folder contains source code and tests. The CI artifact contains the development binaries, checksums and license notices.
+There are no Python packages to install at runtime. The engine no longer embeds or executes `main.py`. NumPy, Pillow and nanobind are unnecessary on the player's machine. The version folder contains source code and tests. The CI artifact contains the tested binaries, checksums and license notices.
 
 ```python
-import BlueEngine as be
+import tre as be
 
-be.start(960, 540, "BlueEngine V0.20")
+be.start(960, 540, "TheRottenEngine V0.20")
 try:
     be.ver()
     plane = be.loadModel()
@@ -30,6 +30,8 @@ finally:
     be.quit()
 ```
 
+Run `python3 model_lighting_demo.py` beside the extension, `animation_demo.py` and `Scout.gltf`. L, C and R toggle lighting, shadow casting and shadow reception on the right robot only.
+
 ## Model animation and editing
 
 Run `python3 animation_demo.py` beside the extension and [Scout.gltf](Scout.gltf). Scout is one articulated model. Press 1 for idle, 2 to walk in place and 3 to wave. Space toggles pause, E extends the antenna, R resets it and Escape exits. The [demo](animation_demo.py) needs no extra packages.
@@ -37,7 +39,7 @@ Run `python3 animation_demo.py` beside the extension and [Scout.gltf](Scout.gltf
 ### Switch clips without reloading
 
 ```python
-import BlueEngine as be
+import tre as be
 
 be.start(960, 540, "Scout")
 try:
@@ -118,7 +120,7 @@ The importer reads node tracks and skin weights provided by Assimp. Use unique n
 Physics is opt-in. Call `addPhysics()` on a loaded 3D model. Its existing position, rotation and scale define the collider. Keep a reference to every model you want to simulate, including the floor. Draw the objects normally. Physics runs independently of visibility.
 
 ```python
-import BlueEngine as be
+import tre as be
 
 be.start(960, 540, "Jump")
 try:
@@ -185,7 +187,7 @@ The native solver handles linear motion and contacts between oriented boxes and 
 Run [lighting_demo.py](lighting_demo.py) from this directory with the matching extension next to it. Press L to compare lighting with flat colors, R to reload [lighting.txt](lighting.txt), F11 for fullscreen and Escape to quit.
 
 ```python
-import BlueEngine as be
+import tre as be
 
 be.start(1280, 720, "Lighting", resizable=False)
 try:
@@ -305,7 +307,7 @@ The operating system window size is independent. Use `be.windowSize(1280, 720)` 
 `resizable` controls manual resizing only. F11, Alt+Enter and `toggleFullscreen()` work with fixed and resizable windows. They return to the saved window position, size and borders, then reuse the last fullscreen mode. The initial shortcut selects desktop fullscreen.
 
 ```python
-import BlueEngine as be
+import tre as be
 
 be.start(960, 540, "Game", resizable=False, mode="fullscreen", monitor=0)
 try:
@@ -330,7 +332,7 @@ finally:
 | `borderless` | Undecorated regular window sized to the monitor bounds. Panels and placement follow desktop policy. |
 | `exclusive` | Requests an SDL fullscreen display mode. Omit both dimensions for the desktop resolution, or supply a supported width and height and optionally `refresh=144` in Hz. |
 
-Call `windowMode()` to read the selected mode. `monitorCount()` returns the number of displays. Indices start at zero. `displayModes()` lists (width, height, Hz) tuples for the current display, or pass a monitor index. A refresh of zero uses the default. For example, use `be.windowMode("exclusive", 1920, 1080, 144)` only when listed. Unsupported combinations raise ValueError. Startup defaults remain 1600 by 800, "Blue Engine", fixed, bordered, monitor 0.
+Call `windowMode()` to read the selected mode. `monitorCount()` returns the number of displays. Indices start at zero. `displayModes()` lists (width, height, Hz) tuples for the current display, or pass a monitor index. A refresh of zero uses the default. For example, use `be.windowMode("exclusive", 1920, 1080, 144)` only when listed. Unsupported combinations raise ValueError. Startup defaults remain 1600 by 800, "TheRottenEngine", fixed, bordered, monitor 0.
 
 | Call | Effect |
 | --- | --- |
@@ -360,7 +362,7 @@ Read size, position, monitor, border and resize preferences or opacity by callin
 After `start()`, pass a shape name to `loadModel` or `loadHud`. Both return the same objects as their file-based counterparts. The following example runs without any asset files.
 
 ```python
-import BlueEngine as be
+import tre as be
 
 be.start(960, 540, "Built-in shapes")
 try:
@@ -505,7 +507,7 @@ Assimp imports the non-OBJ formats. The engine uses positions, texture coordinat
 `loadSound(path)` decodes a WAV, AIFF, MP3, FLAC or Ogg Vorbis file and returns a reusable `Sound`. Use a string path. The engine accepts mono and stereo audio. Call `playSound(sound, volume=1.0, loop=False)` once per trigger. It starts a new playback immediately and returns a `Playback` handle. Changing a Python variable alone has no effect on a playing sound. Pass its new value to `setSoundVolume`.
 
 ```python
-import BlueEngine as be
+import tre as be
 
 be.start(960, 540, "Sound test")
 try:

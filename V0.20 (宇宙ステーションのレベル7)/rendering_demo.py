@@ -2,11 +2,11 @@
 import math
 from pathlib import Path
 
-import BlueEngine as be
+import tre as be
 
 
 def main():
-    be.start(960, 540, "BlueEngine | 1 Skinning   2 Instancing   3 HUD   Esc Quit")
+    be.start(960, 540, "TRE | 1 Skinning   2 Instancing   3 HUD   Esc Quit")
     try:
         be.windowColor((15, 24, 43))
         be.camera.pos(0, 3.6, 7.8)

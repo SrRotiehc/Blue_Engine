@@ -1,4 +1,4 @@
-# BlueEngine V0.20 | Edit and call be.loadLighting() between frames.
+# TheRottenEngine V0.20 | Edit and call be.loadLighting() between frames.
 # Boolean settings accept true or false. Colors are RGB, 0 to 255.
 enabled = true
 shadows = true
