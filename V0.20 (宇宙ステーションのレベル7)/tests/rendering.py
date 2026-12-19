@@ -132,6 +132,65 @@ def skin(path):
     be.setGpuSkinning(True)
 
 
+def animated_shadows(settings):
+    """Every incremental update must reproduce a fresh light pass."""
+    wall = be.loadModel("cube", pos=(0,0,-1.8), scale=(18,10,.2))
+    far = be.loadModel("sphere", pos=(-8,0,0), color=(55,160,220))
+    actor = be.loadModel("cube", color=(210,110,50), rotation=(11,25,0))
+    actor.addAnimation("Move", [dict(time=0,pos=(-1,0,0)),dict(time=1,pos=(1,0,0))])
+    actor.playAnimation("Move")
+    actor.animationAuto(False)
+
+    def draw():
+        wall.render()
+        actor.render()
+        far.render()
+        return capture()
+
+    size = 512
+    for indirect in (0, .55):
+        settings.write_text(f"shadow_size={size}\nshadow_distance=12\nindirect={indirect}")
+        be.loadLighting(str(settings))
+        actor.animationTime(.1)
+        base, s = draw()
+        assert s["shadowPixels"] == size*size, s
+        actor.animationTime(.1)
+        actor.setNode("@model", pos=(0,0,0))  # Re-evaluation, unchanged matrices.
+        same, s = draw()
+        assert base == same and s["shadowPixels"] == s["poseBytes"] == 0, s
+        actor.animationTime(.7)
+        moved, s = draw()
+        assert 0 < s["shadowPixels"] < size*size//4 and s["poseBytes"] > 0, s
+        assert moved != base
+        be.loadLighting(str(settings))
+        reference, full = draw()
+        assert 0 < s["shadowDraws"] < full["shadowDraws"], (s,full)
+        compare(moved, reference)
+        for enabled in (False, True):
+            actor.castShadow(enabled)
+            partial, s = draw()
+            assert 0 < s["shadowPixels"] < size*size//4, s
+            be.loadLighting(str(settings))
+            compare(partial, draw()[0])
+        be.camera.pos(.1, 0, 5)
+        _, s = draw()
+        assert s["shadowPixels"] == size*size, s
+        be.camera.pos(0, 0, 5)
+        actor.pos(100,0,0)
+        actor.animationTime(.3)
+        _, s = draw()
+        assert s["poseBytes"] == 0, s
+        actor.animationTime(.6)
+        _, s = draw()
+        assert s["poseBytes"] == s["shadowPixels"] == 0, s
+        actor.resetMesh()  # A no-op reset while a skipped pose awaits first use.
+        actor.pos(0,0,0)
+        visible, s = draw()
+        assert s["gpuPoses"] == 1, s
+        be.loadLighting(str(settings))
+        compare(visible, draw()[0])
+
+
 def hud(path):
     # Top-left-origin BGRA TGA with fractional alpha.
     path.write_bytes(bytes([0,0,2]+[0]*9+[2,0,2,0,32,40]+[37,100,248,170]*4))
@@ -194,6 +253,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as folder:
             instances(Path(folder)/"light.txt")
             skin(Path(folder)/"test.gltf")
+            animated_shadows(Path(folder)/"light.txt")
             hud(Path(folder)/"tile.tga")
     finally:
         be.quit()

@@ -241,6 +241,7 @@ Call `be.renderStats()` after `be.flip()` for the completed frame, or after `be.
 | Counter | What it measures |
 | --- | --- |
 | `draws3D`, `instancedDraws`, `instances` | Total 3D draw calls, the subset using instancing, and the number of copies in that subset. Camera and light passes count separately. A cached light map needs no new draw. |
+| `shadowDraws`, `shadowPixels` | Draws in the light pass and texels cleared for its updates, summed over the frame. A reused map adds zero. A full 2048² update adds 4,194,304 texels. |
 | `hudDraws`, `hudItems` | HUD draw calls and the number of visible items submitted through them. |
 | `gpuPoses`, `cpuPoses`, `poseBytes` | Changed poses uploaded through each path and their combined position/normal or matrix payload in bytes. Excludes static geometry, binding weights, indices and instance streams. |
 
@@ -259,7 +260,7 @@ At startup the engine reads `lighting.txt` from the current working directory if
 | `shadow_size`, `shadow_distance` | Map width in texels, a power of two from 128 to 4096, and half-width of camera-centered coverage from 0.1 to 5000 world units. Shadows fade near the boundary. |
 | `shadow_filter`, `shadow_bias`, `shadow_strength` | PCF radius 0, 1 or 2, depth bias from 0 to 16 and direct-light attenuation from 0 to 1. |
 
-The renderer tests each submitted mesh against the camera and light volumes independently. An object outside the camera can still cast shadows. For unchanged light passes, the engine reuses the previous map. It checks camera position, lighting settings, the ordered list of casters, material and mesh revisions, pose, transparency, color and shade. Rotating the camera in place can reuse the map. An animated caster or moving the camera generally requires another light pass. Keep persistent models loaded across frames and avoid reloading identical lighting settings in the game loop.
+The renderer tests each submitted mesh against the camera and light volumes independently. An object outside the camera can still cast shadows. For unchanged light passes, the engine reuses the previous map. It checks camera position, lighting settings, the ordered list of casters, material and mesh revisions, pose, transparency, color and shade. Rotating the camera in place can reuse the map. For stationary cameras, a moving or animated caster updates the rectangle covering its previous and current projections. The renderer clears that part of the depth map and redraws all casters intersecting it, preserving submission order and indirect lighting. A camera translation, a lighting reload or a change covering at least 75% of the map triggers a full update. Unchanged skin matrices reuse the previous GPU pose. A pose outside both the camera and light volumes is uploaded only when needed. Keep persistent models loaded across frames and avoid reloading identical lighting settings in the game loop.
 
 With shadows enabled and `indirect = 0`, the light pass needs only depth. At 2048 × 2048 this avoids allocating 24 MiB of color and normal attachments. Fully opaque batches also skip the alpha discard in the shader. Effects and quality settings stay enabled by default.
 
