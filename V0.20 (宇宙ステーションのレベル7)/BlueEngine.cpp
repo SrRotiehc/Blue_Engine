@@ -203,7 +203,8 @@ bool g_glAlive=false;                  //true while the OpenGL context exists
 float g_shade[3]={1.0f,1.0f,1.0f};     //global shade color
 bool g_wireframe=false;
 std::array<double,3> g_windowColor={0.0,0.0,0.0}; //background color (0-255), changed with windowColor
-bool g_frameStarted=false;             //the screen was already cleared for the frame that is being drawn
+enum class FrameStage { Pending, Cleared, Drawing };
+FrameStage g_frameStage=FrameStage::Pending;
 blue::Window win;
 #include "src/RenderTargets.h"
 void GpuPose::upload(const anim::SkinBinding& layout) {
@@ -237,13 +238,18 @@ MaterialSet::~MaterialSet() {
 //Clears the screen with the window color. The python script never has to do it: it happens by itself once per frame,
 //at the first render() of the frame (or at flip() if nothing was drawn, so the window still shows its color).
 //A frame ends with flip(). The polygon mode of setWireframe is also applied here, so it changes at the start of a frame
-void beginFrame(){
-    if (g_frameStarted) return;
+void clearFrame(){
+    if (g_frameStage!=FrameStage::Pending) return;
     bindScene();
     glClearColor((float)(g_windowColor[0]*mul_color),(float)(g_windowColor[1]*mul_color),(float)(g_windowColor[2]*mul_color),1.0f);
     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     glPolygonMode(GL_FRONT_AND_BACK,g_wireframe?GL_LINE:GL_FILL);
-    g_frameStarted=true;
+    g_frameStage=FrameStage::Cleared;
+}
+void beginFrame(){
+    if (g_frameStage==FrameStage::Drawing) return;
+    clearFrame();
+    g_frameStage=FrameStage::Drawing;
 }
 
 //---------------- Angles ----------------
@@ -985,7 +991,9 @@ void flushScene() {
 
 void flushHud();
 void drawModel(Model_set& m,const anim::SkinBinding* layout,bool defer=false) {
-    if (!g_glAlive || !m.mesh) return;
+    if (!g_glAlive) return;
+    // Keep background readback valid without locking the resolution on an empty draw.
+    if (!m.mesh) { clearFrame(); return; }
     flushHud();
     beginFrame();
     if (m.blank && m.transparent) return;
@@ -1087,7 +1095,10 @@ void flushHud() {
 }
 void drawHud(const Hud_set& h,bool forceBatch=false){
     if (!g_glAlive) return;
-    if ((h.texture==0 && h.shape==blue::HudShape::Image) || g_hudQuad.vao==0) return; //unloaded
+    if ((h.texture==0 && h.shape==blue::HudShape::Image) || g_hudQuad.vao==0) {
+        clearFrame();
+        return;
+    }
     beginFrame();
     double w=h.size[0], hgt=h.size[1];
     if (w<=0.0 || hgt<=0.0 || h.opacity<=0.0f) return; //nothing to see
@@ -1450,11 +1461,12 @@ void updateWindowSize(){
 
 void setResolution(int width,int height) {
     requireGL();
-    if (g_frameStarted) throw std::runtime_error("Set resolution before drawing the frame");
+    if (g_frameStage==FrameStage::Drawing) throw std::runtime_error("Set resolution before drawing the frame");
     if (!width && !height) sceneTarget.destroy();
     else sceneTarget.resize(width,height,false);
     updateWindowSize();
     bindScene();
+    g_frameStage=FrameStage::Pending;
 }
 void configureLighting(const blue::Lighting& config) {
     requireGL();
@@ -1490,7 +1502,7 @@ void engineInit(int width,int height,const std::string& title,bool resizable,
     win={};
     win.resizable=resizable;
     win.bordered=bordered;
-    g_frameStarted=false;
+    g_frameStage=FrameStage::Pending;
 
     if (SDL_Init(SDL_INIT_VIDEO)!=0) throw std::runtime_error(std::string("SDL error: ")+SDL_GetError());
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);
@@ -1572,7 +1584,7 @@ void engineQuit(){
     g_hudPipeline.destroy(); g_hudBatch.destroy();
     g_pipeline.destroy(); g_opaque.destroy();
     g_glAlive=false;
-    g_frameStarted=false;
+    g_frameStage=FrameStage::Pending;
     win={};
     if (g_window) {
         destroyWindow();
@@ -1749,7 +1761,7 @@ void engineFlip(){
     presentScene();
     glFlush();
     SDL_GL_SwapWindow(g_window);
-    g_frameStarted=false; //the next frame starts with a clear screen
+    g_frameStage=FrameStage::Pending;
     limitFrameRate();
 }
 
@@ -2049,7 +2061,7 @@ NB_MODULE(BlueEngine,m){
         hudBatching=on;
     },py::arg("on"));
     m.def("renderStats",[](){
-        const auto& s=g_frameStarted?stats:lastStats;
+        const auto& s=g_frameStage==FrameStage::Pending?lastStats:stats;
         py::dict d;
         d["draws3D"]=s.draws3D;
         d["shadowDraws"]=s.shadowDraws;

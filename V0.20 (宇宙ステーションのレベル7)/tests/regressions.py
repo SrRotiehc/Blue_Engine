@@ -67,12 +67,25 @@ def illumination(settings):
 def lifecycle():
     for obj in [be.loadModel("cube"), be.loadHud("square")]:
         obj.unload()
-        obj.render()
-        be.setResolution(128, 96)
+        for size, color in [((192, 128), (23, 151, 17)), ((128, 96), (8, 50, 97))]:
+            be.windowColor(color)
+            be.setResolution(*size)
+            obj.render()
+            rgba = (ctypes.c_ubyte * 4)()
+            gl.glReadPixels(64, 48, 1, 1, 0x1908, 0x1401, rgba)
+            assert gl.glGetError() == 0 and tuple(rgba[:3]) == color
         be.setResolution()
+    be.windowColor((0,0,0))
     model = be.loadModel("cube")
     model.render()
     model.unload()
+    model.render()
+    try:
+        be.setResolution(128, 96)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Unloading must not discard queued draws")
     be.renderScene()
     assert be.renderStats()["draws3D"] > 0
     be.flip()
